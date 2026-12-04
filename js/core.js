@@ -1,0 +1,501 @@
+// TCC core: operando optical microscopy Li plating analysis, pure JS (browser).
+// Everything runs on the user's machine; no image ever leaves the browser.
+
+export const DEFAULTS = {
+  downsample: 4,        // 3840x2160 -> 960x540
+  frameStep: 1,         // analyse every n-th frame
+  nRef: 20,             // reference frames (before plating)
+  blurSigma: 2.0,       // px after downsample
+  relThr: 0.10,         // |dI/I| threshold
+  zThr: 4.0,            // AND |z| threshold (units of reference noise)
+  persist: 4,           // consecutive frames above threshold to call onset
+  polarity: "both",     // "darker" | "brighter" | "both"
+  minBlobPx: 6,
+  driftCorrect: true,
+  borderPx: 10,
+  masks: [[3480, 2000, 3840, 2160]],   // full-res px; default = Leica overlay
+  defaultIntervalS: 15,
+};
+
+const TS_RE = /(\d{4})-(\d{2})-(\d{2})[ _T]?(\d{2})(\d{2})(\d{2})/;
+const IMG_RE = /\.(jpe?g|png|bmp|tiff?|webp)$/i;
+
+// ------------------------------------------------------------------ files
+export function listFrames(fileList, defaultIntervalS = 15) {
+  const files = [...fileList].filter(f => IMG_RE.test(f.name));
+  let rows = files.map(f => {
+    const m = TS_RE.exec(f.name);
+    const ts = m ? new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]) : null;
+    return { file: f, name: f.name, ts };
+  });
+  const allTs = rows.length && rows.every(r => r.ts);
+  if (allTs) rows.sort((a, b) => a.ts - b.ts);
+  else rows.sort((a, b) => a.name.localeCompare(b.name));
+  const t0 = allTs ? rows[0].ts.getTime() : 0;
+  rows.forEach((r, i) => { r.t = allTs ? (r.ts.getTime() - t0) / 1000 : i * defaultIntervalS; });
+  return { frames: rows, tsSource: allTs ? "filename" : "fixed_interval", t0: allTs ? rows[0].ts : null };
+}
+
+export async function imageSize(file) {
+  const bmp = await createImageBitmap(file);
+  const s = { w: bmp.width, h: bmp.height };
+  bmp.close();
+  return s;
+}
+
+// decode at reduced resolution -> grayscale Float32Array
+export async function readGray(file, W, H) {
+  const bmp = await createImageBitmap(file, { resizeWidth: W, resizeHeight: H, resizeQuality: "medium" });
+  const cv = new OffscreenCanvas(W, H);
+  const ctx = cv.getContext("2d", { willReadFrequently: true });
+  ctx.drawImage(bmp, 0, 0);
+  bmp.close();
+  const d = ctx.getImageData(0, 0, W, H).data;
+  const g = new Float32Array(W * H);
+  for (let i = 0, j = 0; i < g.length; i++, j += 4) g[i] = 0.299 * d[j] + 0.587 * d[j + 1] + 0.114 * d[j + 2];
+  return g;
+}
+
+export function buildValid(W, H, masks, scale, border) {
+  const v = new Uint8Array(W * H).fill(1);
+  for (const [x0, y0, x1, y1] of masks) {
+    const a = Math.max(0, Math.floor(x0 * scale)), b = Math.min(W, Math.ceil(x1 * scale));
+    const c = Math.max(0, Math.floor(y0 * scale)), e = Math.min(H, Math.ceil(y1 * scale));
+    for (let y = c; y < e; y++) v.fill(0, y * W + a, y * W + b);
+  }
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++)
+    if (x < border || y < border || x >= W - border || y >= H - border) v[y * W + x] = 0;
+  return v;
+}
+
+// ------------------------------------------------------------------ stats helpers
+function quickselect(arr, k) {
+  let l = 0, r = arr.length - 1;
+  while (l < r) {
+    const p = arr[(l + r) >> 1];
+    let i = l, j = r;
+    while (i <= j) {
+      while (arr[i] < p) i++;
+      while (arr[j] > p) j--;
+      if (i <= j) { const t = arr[i]; arr[i] = arr[j]; arr[j] = t; i++; j--; }
+    }
+    if (k <= j) r = j; else if (k >= i) l = i; else return arr[k];
+  }
+  return arr[k];
+}
+export function percentile(values, q) {
+  const a = Float32Array.from(values);
+  if (!a.length) return NaN;
+  return quickselect(a, Math.min(a.length - 1, Math.floor((q / 100) * (a.length - 1))));
+}
+// sampled values from valid pixels (fast medians on ~70k px)
+function sampleValid(arr, idx, fn) {
+  const out = new Float32Array(idx.length);
+  let n = 0;
+  for (let k = 0; k < idx.length; k++) { const v = fn ? fn(arr[idx[k]]) : arr[idx[k]]; if (v === v) out[n++] = v; }
+  return out.subarray(0, n);
+}
+
+// ------------------------------------------------------------------ image ops
+export function gaussianBlur(src, W, H, sigma) {
+  const r = Math.max(1, Math.ceil(3 * sigma));
+  const k = new Float32Array(2 * r + 1);
+  let s = 0;
+  for (let i = -r; i <= r; i++) { k[i + r] = Math.exp(-(i * i) / (2 * sigma * sigma)); s += k[i + r]; }
+  for (let i = 0; i < k.length; i++) k[i] /= s;
+  const tmp = new Float32Array(W * H), out = new Float32Array(W * H);
+  for (let y = 0; y < H; y++) {
+    const row = y * W;
+    for (let x = 0; x < W; x++) {
+      let acc = 0;
+      for (let i = -r; i <= r; i++) {
+        let xx = x + i; xx = xx < 0 ? -xx - 1 : xx >= W ? 2 * W - xx - 1 : xx;
+        acc += src[row + xx] * k[i + r];
+      }
+      tmp[row + x] = acc;
+    }
+  }
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      let acc = 0;
+      for (let i = -r; i <= r; i++) {
+        let yy = y + i; yy = yy < 0 ? -yy - 1 : yy >= H ? 2 * H - yy - 1 : yy;
+        acc += tmp[yy * W + x] * k[i + r];
+      }
+      out[y * W + x] = acc;
+    }
+  }
+  return out;
+}
+
+// out(x,y) = img(x+dx, y+dy), NaN outside
+export function shiftImage(img, W, H, dx, dy) {
+  const out = new Float32Array(W * H);
+  const ix = Math.floor(dx), iy = Math.floor(dy), fx = dx - ix, fy = dy - iy;
+  for (let y = 0; y < H; y++) {
+    const sy = y + iy;
+    for (let x = 0; x < W; x++) {
+      const sx = x + ix;
+      if (sx < 0 || sy < 0 || sx + 1 >= W || sy + 1 >= H) { out[y * W + x] = NaN; continue; }
+      const p = sy * W + sx;
+      out[y * W + x] = (img[p] * (1 - fx) + img[p + 1] * fx) * (1 - fy) + (img[p + W] * (1 - fx) + img[p + W + 1] * fx) * fy;
+    }
+  }
+  return out;
+}
+
+export function focusMetric(img, W, H, valid) {
+  let s = 0, s2 = 0, n = 0;
+  for (let y = 1; y < H - 1; y++) for (let x = 1; x < W - 1; x += 2) {
+    const i = y * W + x;
+    if (!valid[i]) continue;
+    const l = img[i - 1] + img[i + 1] + img[i - W] + img[i + W] - 4 * img[i];
+    s += l; s2 += l * l; n++;
+  }
+  const m = s / n;
+  return s2 / n - m * m;
+}
+
+// ------------------------------------------------------------------ FFT / phase correlation
+function fft1d(re, im, inv) {
+  const n = re.length;
+  for (let i = 1, j = 0; i < n; i++) {
+    let bit = n >> 1;
+    for (; j & bit; bit >>= 1) j ^= bit;
+    j ^= bit;
+    if (i < j) { let t = re[i]; re[i] = re[j]; re[j] = t; t = im[i]; im[i] = im[j]; im[j] = t; }
+  }
+  for (let len = 2; len <= n; len <<= 1) {
+    const ang = (2 * Math.PI / len) * (inv ? 1 : -1);
+    const wr = Math.cos(ang), wi = Math.sin(ang);
+    for (let i = 0; i < n; i += len) {
+      let cr = 1, ci = 0;
+      for (let j = 0; j < len / 2; j++) {
+        const a = i + j, b = a + len / 2;
+        const ur = re[a], ui = im[a];
+        const vr = re[b] * cr - im[b] * ci, vi = re[b] * ci + im[b] * cr;
+        re[a] = ur + vr; im[a] = ui + vi; re[b] = ur - vr; im[b] = ui - vi;
+        const t = cr * wr - ci * wi; ci = cr * wi + ci * wr; cr = t;
+      }
+    }
+  }
+}
+function fft2d(re, im, N, M, inv) { // N cols, M rows
+  const rr = new Float64Array(N), ri = new Float64Array(N);
+  for (let y = 0; y < M; y++) {
+    for (let x = 0; x < N; x++) { rr[x] = re[y * N + x]; ri[x] = im[y * N + x]; }
+    fft1d(rr, ri, inv);
+    for (let x = 0; x < N; x++) { re[y * N + x] = rr[x]; im[y * N + x] = ri[x]; }
+  }
+  const cr = new Float64Array(M), ci = new Float64Array(M);
+  for (let x = 0; x < N; x++) {
+    for (let y = 0; y < M; y++) { cr[y] = re[y * N + x]; ci[y] = im[y * N + x]; }
+    fft1d(cr, ci, inv);
+    for (let y = 0; y < M; y++) { re[y * N + x] = cr[y]; im[y * N + x] = ci[y]; }
+  }
+}
+const pow2floor = v => 1 << Math.floor(Math.log2(v));
+
+export function makePhaseCorr(ref, W, H) {
+  const N = Math.min(512, pow2floor(W)), M = Math.min(512, pow2floor(H));
+  const ox = (W - N) >> 1, oy = (H - M) >> 1;
+  const win = new Float64Array(N * M);
+  for (let y = 0; y < M; y++) for (let x = 0; x < N; x++)
+    win[y * N + x] = (0.5 - 0.5 * Math.cos(2 * Math.PI * x / (N - 1))) * (0.5 - 0.5 * Math.cos(2 * Math.PI * y / (M - 1)));
+  const spec = img => {
+    let mean = 0;
+    for (let y = 0; y < M; y++) for (let x = 0; x < N; x++) mean += img[(y + oy) * W + x + ox];
+    mean /= N * M;
+    const re = new Float64Array(N * M), im = new Float64Array(N * M);
+    for (let y = 0; y < M; y++) for (let x = 0; x < N; x++) re[y * N + x] = (img[(y + oy) * W + x + ox] - mean) * win[y * N + x];
+    fft2d(re, im, N, M, false);
+    return [re, im];
+  };
+  const [Rr, Ri] = spec(ref);
+  return function estimate(img) {
+    const [Ar, Ai] = spec(img);
+    const re = new Float64Array(N * M), im = new Float64Array(N * M);
+    for (let i = 0; i < N * M; i++) { // A * conj(R)
+      const pr = Ar[i] * Rr[i] + Ai[i] * Ri[i], pi = Ai[i] * Rr[i] - Ar[i] * Ri[i];
+      const m = Math.hypot(pr, pi) + 1e-12;
+      re[i] = pr / m; im[i] = pi / m;
+    }
+    fft2d(re, im, N, M, true);
+    let best = -Infinity, bi = 0;
+    for (let i = 0; i < N * M; i++) if (re[i] > best) { best = re[i]; bi = i; }
+    const px = bi % N, py = (bi / N) | 0;
+    const at = (x, y) => re[((y + M) % M) * N + ((x + N) % N)];
+    const sub = (a, b, c) => { const d = a - 2 * b + c; return d === 0 ? 0 : 0.5 * (a - c) / d; };
+    let dx = px + sub(at(px - 1, py), best, at(px + 1, py));
+    let dy = py + sub(at(px, py - 1), best, at(px, py + 1));
+    if (dx > N / 2) dx -= N;
+    if (dy > M / 2) dy -= M;
+    return { dx, dy, response: best / (N * M) };
+  };
+}
+
+// ------------------------------------------------------------------ main analysis (streaming)
+export async function analyse(frames, p, onProgress) {
+  const sel = frames.filter((_, i) => i % p.frameStep === 0);
+  const n = sel.length;
+  if (n < p.nRef + p.persist + 1) throw new Error(`too few frames (${n}) for nRef=${p.nRef}`);
+
+  const full = await imageSize(sel[0].file);
+  const W = Math.round(full.w / p.downsample), H = Math.round(full.h / p.downsample);
+  const scale = W / full.w;
+  const valid = buildValid(W, H, p.masks, scale, p.borderPx);
+  const vIdx = [];
+  for (let i = 0; i < W * H; i += 7) if (valid[i]) vIdx.push(i);
+  const sIdx = Uint32Array.from(vIdx);
+  let nValid = 0; for (let i = 0; i < valid.length; i++) nValid += valid[i];
+
+  const first = await readGray(sel[0].file, W, H);
+  const pc = makePhaseCorr(first, W, H);
+
+  // prefetch next decode while processing current
+  let next = readGray(sel[0].file, W, H);
+  async function prep(i) {
+    const img = await next;
+    if (i + 1 < n) next = readGray(sel[i + 1].file, W, H);
+    const foc = focusMetric(img, W, H, valid);
+    let dx = 0, dy = 0, resp = 1, sh = img;
+    if (p.driftCorrect) { ({ dx, dy, response: resp } = pc(img)); sh = shiftImage(img, W, H, dx, dy); }
+    const glob = percentile(sampleValid(sh, sIdx), 50);
+    const filled = new Float32Array(W * H);
+    for (let k = 0; k < sh.length; k++) filled[k] = sh[k] === sh[k] ? sh[k] : glob;
+    const sm = gaussianBlur(filled, W, H, p.blurSigma);
+    for (let k = 0; k < sh.length; k++) if (sh[k] !== sh[k]) sm[k] = NaN;
+    return { sm, glob, dx, dy, resp, foc };
+  }
+
+  const qc = [];
+  const refStack = [];
+  for (let i = 0; i < p.nRef; i++) {
+    const r = await prep(i);
+    const a = new Float32Array(W * H);
+    for (let k = 0; k < a.length; k++) a[k] = r.sm[k] / r.glob;
+    refStack.push(a);
+    qc.push({ t: sel[i].t, name: sel[i].name, dx: r.dx, dy: r.dy, pcResponse: r.resp, focus: r.foc, globalI: r.glob, hitFrac: NaN, medianAbsRel: NaN, p95AbsRel: NaN });
+    onProgress?.(i / n);
+  }
+  const ref = new Float32Array(W * H), mad = new Float32Array(W * H);
+  const col = new Float32Array(p.nRef);
+  for (let k = 0; k < W * H; k++) {
+    let m = 0;
+    for (let j = 0; j < p.nRef; j++) col[j] = refStack[j][k];
+    const c = col.slice().filter(v => v === v);
+    if (!c.length) { ref[k] = NaN; mad[k] = NaN; continue; }
+    c.sort(); m = c[c.length >> 1]; ref[k] = m;
+    for (let j = 0; j < c.length; j++) c[j] = Math.abs(c[j] - m);
+    c.sort(); mad[k] = 1.4826 * c[c.length >> 1];
+  }
+  refStack.length = 0;
+  const madFloor = percentile(sampleValid(mad, sIdx), 50);
+  const noise = new Float32Array(W * H);
+  for (let k = 0; k < noise.length; k++) noise[k] = Math.max(mad[k] || 0, madFloor);
+
+  const onset = new Float32Array(W * H).fill(NaN);
+  const onsetSign = new Int8Array(W * H);     // -1 darker, +1 brighter at onset
+  const run = new Int16Array(W * H);
+  const relMax = new Float32Array(W * H);
+  const rel = new Float32Array(W * H);
+  const pol = p.polarity;
+
+  for (let i = p.nRef; i < n; i++) {
+    const r = await prep(i);
+    let hits = 0;
+    for (let k = 0; k < W * H; k++) {
+      if (!valid[k]) { rel[k] = 0; run[k] = 0; continue; }
+      const d = r.sm[k] / r.glob - ref[k];
+      if (d !== d) { rel[k] = 0; run[k] = 0; continue; }
+      const rl = d / ref[k], z = d / noise[k];
+      rel[k] = rl;
+      let hit;
+      if (pol === "darker") hit = rl < -p.relThr && z < -p.zThr;
+      else if (pol === "brighter") hit = rl > p.relThr && z > p.zThr;
+      else hit = Math.abs(rl) > p.relThr && Math.abs(z) > p.zThr;
+      if (hit) {
+        hits++;
+        run[k]++;
+        if (run[k] === p.persist && onset[k] !== onset[k]) {
+          onset[k] = sel[i - p.persist + 1].t;
+          onsetSign[k] = rl < 0 ? -1 : 1;
+        }
+      } else run[k] = 0;
+      const a = Math.abs(rl); if (a > relMax[k]) relMax[k] = a;
+    }
+    const absRel = sampleValid(rel, sIdx, Math.abs);
+    qc.push({ t: sel[i].t, name: sel[i].name, dx: r.dx, dy: r.dy, pcResponse: r.resp, focus: r.foc, globalI: r.glob,
+      hitFrac: hits / nValid, medianAbsRel: percentile(absRel, 50), p95AbsRel: percentile(absRel, 95) });
+    onProgress?.(i / n);
+  }
+
+  // remove tiny blobs
+  const { labels, count, areas } = label(onset, W, H);
+  for (let k = 0; k < W * H; k++) if (labels[k] && areas[labels[k]] < p.minBlobPx) { onset[k] = NaN; onsetSign[k] = 0; }
+
+  // cumulative plated area from onset map
+  const vals = [];
+  for (let k = 0; k < onset.length; k++) if (onset[k] === onset[k]) vals.push(onset[k]);
+  vals.sort((a, b) => a - b);
+  let j = 0;
+  for (const q of qc) { while (j < vals.length && vals[j] <= q.t) j++; q.platedFrac = j / nValid; }
+  addQcFlags(qc, p.nRef);
+
+  return { W, H, fullW: full.w, fullH: full.h, scale, onset, onsetSign, relMax, ref, valid, noise, qc, params: p, frames: sel, nValid };
+}
+
+export function addQcFlags(qc, nRef, o = {}) {
+  const focusDrop = o.focusDrop ?? 0.25, illumJump = o.illumJump ?? 0.02;
+  const med = a => { const s = a.filter(v => v === v).sort((x, y) => x - y); return s.length ? s[s.length >> 1] : NaN; };
+  const f0 = med(qc.slice(0, 20).map(q => q.focus));
+  const steps = qc.map((q, i) => i ? Math.hypot(q.dx - qc[i - 1].dx, q.dy - qc[i - 1].dy) : 0);
+  const driftThr = o.driftPx ?? Math.max(1, 6 * med(steps) + 0.5);
+  const g0 = med(qc.slice(nRef, nRef + 20).map(q => q.medianAbsRel));
+  const globThr = o.globalRel ?? Math.max(0.02, 4 * (g0 || 0));
+  qc.forEach((q, i) => {
+    q.flagFocus = q.focus < (1 - focusDrop) * f0;
+    q.flagIllum = i > 0 && Math.abs(q.globalI / qc[i - 1].globalI - 1) > illumJump;
+    q.flagDriftJump = steps[i] > driftThr;
+    q.flagGlobalChange = q.medianAbsRel > globThr;
+    q.flagAny = q.flagFocus || q.flagIllum || q.flagDriftJump || q.flagGlobalChange;
+  });
+}
+
+// 8-connected labelling of non-NaN pixels
+export function label(onset, W, H) {
+  const labels = new Int32Array(W * H);
+  const areas = [0];
+  const stack = new Int32Array(W * H);
+  let count = 0;
+  for (let s = 0; s < W * H; s++) {
+    if (labels[s] || onset[s] !== onset[s]) continue;
+    count++; let area = 0, top = 0;
+    stack[top++] = s; labels[s] = count;
+    while (top) {
+      const k = stack[--top]; area++;
+      const x = k % W, y = (k / W) | 0;
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        const xx = x + dx, yy = y + dy;
+        if (xx < 0 || yy < 0 || xx >= W || yy >= H) continue;
+        const q = yy * W + xx;
+        if (!labels[q] && onset[q] === onset[q]) { labels[q] = count; stack[top++] = q; }
+      }
+    }
+    areas.push(area);
+  }
+  return { labels, count, areas };
+}
+
+// ------------------------------------------------------------------ spatial summaries
+export function blobTable(res, umPerPx) {
+  const { onset, onsetSign, W, H, scale } = res;
+  const { labels, count } = label(onset, W, H);
+  const acc = Array.from({ length: count + 1 }, () => ({ n: 0, sx: 0, sy: 0, on: [], dark: 0 }));
+  for (let k = 0; k < W * H; k++) {
+    const l = labels[k]; if (!l) continue;
+    const a = acc[l]; a.n++; a.sx += k % W; a.sy += (k / W) | 0; a.on.push(onset[k]); if (onsetSign[k] < 0) a.dark++;
+  }
+  const rows = [];
+  for (let l = 1; l <= count; l++) {
+    const a = acc[l]; a.on.sort((x, y) => x - y);
+    const r = { blob: l, x_full: a.sx / a.n / scale, y_full: a.sy / a.n / scale, area_px_full: a.n / scale / scale,
+      onset_first_s: a.on[0], onset_median_s: a.on[a.on.length >> 1], contrast: a.dark / a.n > 0.5 ? "darker" : "brighter",
+      darker_frac: a.dark / a.n };
+    if (umPerPx) { r.x_um = r.x_full * umPerPx; r.y_um = r.y_full * umPerPx; r.area_um2 = r.area_px_full * umPerPx * umPerPx; }
+    rows.push(r);
+  }
+  rows.sort((a, b) => a.onset_first_s - b.onset_first_s);
+  return rows;
+}
+
+export function regionCurves(res, gy, gx) {
+  const { onset, valid, W, H, qc } = res;
+  const out = [];
+  for (let r = 0; r < gy; r++) for (let c = 0; c < gx; c++) {
+    const vals = []; let nv = 0;
+    for (let y = Math.floor(r * H / gy); y < Math.floor((r + 1) * H / gy); y++)
+      for (let x = Math.floor(c * W / gx); x < Math.floor((c + 1) * W / gx); x++) {
+        const k = y * W + x; if (valid[k]) nv++; if (onset[k] === onset[k]) vals.push(onset[k]);
+      }
+    vals.sort((a, b) => a - b);
+    let j = 0;
+    const y = qc.map(q => { while (j < vals.length && vals[j] <= q.t) j++; return j / Math.max(nv, 1); });
+    out.push({ name: `R${r + 1}C${c + 1}`, y });
+  }
+  return out;
+}
+
+// dI/I map of one frame vs reference (frame viewer)
+export async function changeMap(res, idx) {
+  const { W, H, params: p, valid, ref, qc } = res;
+  const img = await readGray(res.frames[idx].file, W, H);
+  const sh = p.driftCorrect ? shiftImage(img, W, H, qc[idx].dx, qc[idx].dy) : img;
+  const vi = []; for (let i = 0; i < W * H; i += 7) if (valid[i]) vi.push(i);
+  const glob = percentile(sampleValid(sh, Uint32Array.from(vi)), 50);
+  const filled = sh.map(v => (v === v ? v : glob));
+  const sm = gaussianBlur(filled, W, H, p.blurSigma);
+  const out = new Float32Array(W * H);
+  for (let k = 0; k < out.length; k++) out[k] = valid[k] && sh[k] === sh[k] ? sm[k] / glob / ref[k] - 1 : NaN;
+  return out;
+}
+
+// ------------------------------------------------------------------ cycler
+export function parseCSV(text) {
+  const lines = text.split(/\r?\n/).filter(l => l.trim());
+  const sep = (lines[0].match(/\t/g) || []).length > (lines[0].match(/,/g) || []).length ? "\t" : ",";
+  const split = l => l.split(sep).map(s => s.trim().replace(/^"|"$/g, ""));
+  const header = split(lines[0]);
+  return { header, rows: lines.slice(1).map(split) };
+}
+
+export function loadCycler(text, cols = {}) {
+  const { header, rows } = parseCSV(text);
+  const low = header.map(h => h.toLowerCase());
+  const pick = (cands, given) => given ?? header[low.findIndex(h => cands.some(c => h.includes(c)))];
+  const tc = pick(["datetime", "date", "time"], cols.time);
+  const vc = pick(["volt", "ewe", "v("], cols.V);
+  const ic = pick(["curr", "i(", "ma"], cols.I);
+  const ti = header.indexOf(tc), vi = header.indexOf(vc), ii = header.indexOf(ic);
+  const sample = rows[0]?.[ti] ?? "";
+  const isNum = sample !== "" && !isNaN(+sample);
+  const parseT = s => {
+    if (isNum) return +s;
+    const m = /(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})[ T](\d{1,2}):(\d{2}):(\d{2}(?:\.\d+)?)/.exec(s);
+    if (m) return new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], 0).getTime() / 1000 + parseFloat(m[6]);
+    const h = /^(\d+):(\d{2}):(\d{2}(?:\.\d+)?)$/.exec(s); // elapsed hh:mm:ss
+    if (h) return +h[1] * 3600 + +h[2] * 60 + parseFloat(h[3]);
+    return NaN;
+  };
+  const absolute = !isNum && /\d{4}[-/.]\d{1,2}[-/.]\d{1,2}/.test(sample);
+  const data = rows.map(r => ({ t: parseT(r[ti]), V: vi >= 0 ? +r[vi] : NaN, I: ii >= 0 ? +r[ii] : NaN })).filter(d => d.t === d.t);
+  return { data, absolute, cols: { time: tc, V: vc, I: ic }, header };
+}
+
+export function alignCycler(cyc, imgT0, offsetS = 0) {
+  const base = cyc.absolute && imgT0 ? imgT0.getTime() / 1000 : cyc.data[0].t;
+  return cyc.data.map(d => ({ ...d, tImg: d.t - base + offsetS }));
+}
+
+export function onsetVsCycler(onsetTimes, cyc) {
+  const d = [...cyc].sort((a, b) => a.tImg - b.tImg);
+  let q = 0; const Q = d.map((p, i) => (q += i ? (p.I || 0) * (p.tImg - d[i - 1].tImg) / 3600 : 0));
+  const interp = (t, key) => {
+    let lo = 0, hi = d.length - 1;
+    if (t <= d[0].tImg) return key === "Q" ? Q[0] : d[0][key];
+    if (t >= d[hi].tImg) return key === "Q" ? Q[hi] : d[hi][key];
+    while (hi - lo > 1) { const m = (lo + hi) >> 1; if (d[m].tImg <= t) lo = m; else hi = m; }
+    const f = (t - d[lo].tImg) / (d[hi].tImg - d[lo].tImg);
+    const a = key === "Q" ? Q[lo] : d[lo][key], b = key === "Q" ? Q[hi] : d[hi][key];
+    return a + (b - a) * f;
+  };
+  return onsetTimes.map(t => ({ onset_s: t, V: interp(t, "V"), I: interp(t, "I"), Q_mAh: interp(t, "Q") }));
+}
+
+export function toCSV(rows) {
+  if (!rows.length) return "";
+  const keys = Object.keys(rows[0]);
+  return keys.join(",") + "\n" + rows.map(r => keys.map(k => {
+    const v = r[k]; return typeof v === "number" ? (Number.isInteger(v) ? v : +v.toPrecision(7)) : `"${String(v).replace(/"/g, '""')}"`;
+  }).join(",")).join("\n");
+}

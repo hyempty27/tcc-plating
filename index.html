@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TCC Li plating</title>
+<link rel="stylesheet" href="style.css">
+<script src="vendor/plotly-2.35.2.min.js"></script>
+</head>
+<body>
+<header>
+  <h1>TCC <span>operando Li plating image analysis</span></h1>
+  <p class="note">이미지는 이 브라우저 안에서만 처리돼요. 서버로 업로드되지 않아요.</p>
+</header>
+
+<div class="layout">
+<aside>
+  <section>
+    <h2>1. Data</h2>
+    <label class="btn primary file">이미지 폴더 선택
+      <input id="folder" type="file" webkitdirectory directory multiple hidden>
+    </label>
+    <div id="folderInfo" class="muted">폴더를 고르면 파일명에서 시간을 읽어요 (Leica_YYYY-MM-DD HHMMSS).</div>
+    <label>µm per full-res pixel <small>(0 = px)</small>
+      <input id="umPerPx" type="number" step="0.0001" value="0"></label>
+  </section>
+
+  <section>
+    <h2>2. Parameters</h2>
+    <label>Downsample
+      <select id="downsample"><option>2</option><option selected>4</option><option>8</option></select></label>
+    <label>Frame step <small>(1 = 15 s 전부, 4 = 1 min)</small>
+      <select id="frameStep"><option selected>1</option><option>2</option><option>4</option><option>8</option></select></label>
+    <label>Reference frames <small>(plating 전)</small>
+      <input id="nRef" type="number" min="5" max="200" value="20"></label>
+    <label>Plating contrast
+      <select id="polarity"><option value="both" selected>both (어두워짐 + 밝아짐)</option>
+        <option value="darker">darker only</option><option value="brighter">brighter only</option></select></label>
+    <label>|ΔI/I| threshold <output id="relThrV">0.10</output>
+      <input id="relThr" type="range" min="0.02" max="0.5" step="0.01" value="0.10"></label>
+    <label>Noise z threshold <output id="zThrV">4.0</output>
+      <input id="zThr" type="range" min="1" max="10" step="0.5" value="4"></label>
+    <label>Persistence (frames) <output id="persistV">4</output>
+      <input id="persist" type="range" min="1" max="20" step="1" value="4"></label>
+    <label>Blur σ (px) <output id="blurSigmaV">2.0</output>
+      <input id="blurSigma" type="range" min="0.5" max="6" step="0.5" value="2"></label>
+    <label>Min blob size (px)
+      <input id="minBlobPx" type="number" min="1" value="6"></label>
+    <label class="row"><input id="driftCorrect" type="checkbox" checked> Drift correction</label>
+    <label>Mask rectangles <small>(full-res x0,y0,x1,y1, 한 줄에 하나)</small>
+      <textarea id="masks" rows="3">3480,2000,3840,2160</textarea></label>
+    <button id="run" class="btn primary" disabled>Run analysis</button>
+    <div id="progress" hidden><div class="bar"><div></div></div><span class="muted"></span></div>
+  </section>
+
+  <section>
+    <h2>3. Cycler (optional)</h2>
+    <label class="btn file">Cycler CSV 선택
+      <input id="cycFile" type="file" accept=".csv,.txt" hidden></label>
+    <div id="cycInfo" class="muted">DateTime(또는 경과시간), Voltage, Current 열</div>
+    <label>시계 offset (s, cycler − 현미경 PC)
+      <input id="offset" type="number" value="0" step="1"></label>
+  </section>
+</aside>
+
+<main>
+  <div id="empty" class="empty">
+    <canvas id="preview"></canvas>
+    <p class="muted">왼쪽에서 이미지 폴더를 선택하세요. 첫 장과 mask 영역(빨간 박스)이 여기에 보여요.</p>
+  </div>
+
+  <div id="results" hidden>
+    <nav class="tabs">
+      <button data-tab="overview" class="active">Overview</button>
+      <button data-tab="spatial">Spatial</button>
+      <button data-tab="qc">Artifact QC</button>
+      <button data-tab="viewer">Frame viewer</button>
+      <button data-tab="cycler">Cycler sync</button>
+      <button data-tab="export">Export</button>
+    </nav>
+
+    <section id="tab-overview" class="tab active">
+      <div class="metrics" id="metrics"></div>
+      <h3>Last frame + onset map</h3>
+      <div class="imgwrap"><canvas id="ovCanvas"></canvas></div>
+      <div class="legend" id="ovLegend"></div>
+      <div id="ovArea" class="plot"></div>
+      <p class="muted">plated area = persistence 조건을 만족해 onset이 찍힌 픽셀의 누적.
+        instantaneous changed = 그 frame에서 threshold를 넘은 픽셀(일시적 변화 포함). 빨간 세로선은 QC flag.</p>
+    </section>
+
+    <section id="tab-spatial" class="tab">
+      <h3>어디서 먼저 plating이 시작되는가</h3>
+      <div class="grid2">
+        <div>
+          <div class="seg">
+            <button data-map="onset" class="active">Onset time</button>
+            <button data-map="sign">Contrast (darker / brighter)</button>
+            <button data-map="relmax">Max |ΔI/I| (threshold 고르기용)</button>
+          </div>
+          <div class="imgwrap"><canvas id="mapCanvas"></canvas></div>
+          <div class="legend" id="mapLegend"></div>
+        </div>
+        <div>
+          <div class="row">
+            <label>grid rows <input id="gy" type="number" min="1" max="10" value="3"></label>
+            <label>grid cols <input id="gx" type="number" min="1" max="10" value="3"></label>
+          </div>
+          <div id="regionGrid" class="plot small"></div>
+        </div>
+      </div>
+      <div id="regionCurves" class="plot"></div>
+      <label class="row">profile smoothing (px) <input id="smooth" type="number" min="1" max="101" step="2" value="21"></label>
+      <div class="grid2"><div id="profX" class="plot small"></div><div id="profY" class="plot small"></div></div>
+      <h3>Blob (nucleus) table</h3>
+      <div class="tablewrap" id="blobTable"></div>
+      <div id="blobScatter" class="plot"></div>
+    </section>
+
+    <section id="tab-qc" class="tab">
+      <h3>이 변화가 정말 Li plating인가? (artifact 체크)</h3>
+      <ul class="muted">
+        <li><b>focus</b>: Laplacian variance가 25% 이상 떨어지면 defocus (셀 팽창이나 압력 변화 가능)</li>
+        <li><b>global intensity</b>: frame 간 2% 이상 점프하면 lamp나 노출 변화</li>
+        <li><b>drift jump</b>: stage 급이동. 직후의 onset은 registration error일 수 있음</li>
+        <li><b>median |ΔI/I|</b>: 시야 전체가 같이 변하면 local plating보다 focus나 SE 전체 변색 쪽</li>
+        <li>QC flag 근처에서 onset이 찍힌 blob은 아래 표에 따로 모았어요. 수동 확인 권장</li>
+      </ul>
+      <div id="qcPlot" class="plot tall"></div>
+      <h3>Flagged frames</h3>
+      <div class="tablewrap" id="flagTable"></div>
+      <h3>QC flag 근처에서 onset이 찍힌 blob</h3>
+      <div class="tablewrap" id="flagBlobTable"></div>
+    </section>
+
+    <section id="tab-viewer" class="tab">
+      <label>frame <output id="frameV"></output>
+        <input id="frameSlider" type="range" min="0" value="0" step="1"></label>
+      <div class="grid2">
+        <div><div class="imgwrap"><canvas id="rawCanvas"></canvas></div><p class="muted">raw (overlay 포함)</p></div>
+        <div><div class="imgwrap"><canvas id="relCanvas"></canvas></div>
+          <p class="muted">ΔI/I vs reference. 파랑 = 밝아짐, 빨강 = 어두워짐, 검은 윤곽 = 이 시점까지 onset된 영역</p></div>
+      </div>
+    </section>
+
+    <section id="tab-cycler" class="tab">
+      <h3>Cycler V/I와 timestamp 동기화</h3>
+      <div id="cycEmpty" class="muted">왼쪽 3번에서 cycler CSV를 선택하세요.</div>
+      <div id="cycPlot" class="plot"></div>
+      <div class="tablewrap" id="cycTable"></div>
+      <p class="muted">onset 순간의 전압과 누적 전하예요. cycler V는 셀 평균이라 그 위치의 국부 overpotential을 직접 뜻하지 않아요.</p>
+    </section>
+
+    <section id="tab-export" class="tab">
+      <h3>Export</h3>
+      <p class="muted">결과는 브라우저 메모리에만 있어요. 필요한 것만 내려받으세요.</p>
+      <div class="btns">
+        <button class="btn" data-dl="perframe">per-frame metrics CSV</button>
+        <button class="btn" data-dl="blobs">blob table CSV</button>
+        <button class="btn" data-dl="regions">region curves CSV</button>
+        <button class="btn" data-dl="onsetpng">onset map PNG</button>
+        <button class="btn" data-dl="onsetcsv">onset map CSV (downsampled grid)</button>
+        <button class="btn" data-dl="params">parameters JSON</button>
+      </div>
+    </section>
+  </div>
+</main>
+</div>
+<script type="module" src="js/app.js"></script>
+</body>
+</html>
