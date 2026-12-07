@@ -183,14 +183,13 @@
       </div>
       <div class="metrics" id="frameInfo"></div>
       <div class="grid2">
-      <div class="grid2">
         <div><div class="imgwrap"><canvas id="rawCanvas"></canvas></div><p class="muted">raw (overlay 포함)</p></div>
         <div><div class="imgwrap"><canvas id="relCanvas"></canvas></div>
           <p class="muted">ΔI/I vs reference. 파랑 = 밝아짐, 빨강 = 어두워짐, 검은 윤곽 = 이 시점까지 onset된 영역</p></div>
       </div>
       <label class="row">x축 <select id="covX"><option value="charge">charge 후 시간 (h)</option><option value="cap">면용량 (mAh/cm²)</option><option value="clock">촬영 시각 기준 (h)</option></select>
         <span class="muted">그래프를 클릭하면 그 frame으로 이동해요</span></label>
-      <div id="covPlot" class="plot"></div>
+      <div id="covPlot" class="plot" style="height:380px"></div>
     </section>
 
     <section id="tab-cycler" class="tab">

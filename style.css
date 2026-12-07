@@ -83,6 +83,6 @@ td:first-child, th:first-child { text-align: left; }
 
 .navbar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 8px 0; }
 .navbar .btn { padding: 5px 10px; }
-.navbar input[type=text], .navbar select, aside .row input { padding: 5px 7px; background: var(--bg); color: var(--ink); border: 1px solid var(--line); border-radius: 6px; font: inherit; }
+.navbar input[type=text], .navbar select, #covX, aside .row input { padding: 5px 7px; background: var(--bg); color: var(--ink); border: 1px solid var(--line); border-radius: 6px; font: inherit; }
 #frameSlider { width: 100%; }
 #frameInfo .metric b { font-size: 17px; }

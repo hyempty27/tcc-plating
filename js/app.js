@@ -540,7 +540,7 @@ function renderCov() {
     { x, y: r.qc.map((q, i) => i ? (q.platedFrac - r.qc[i - 1].platedFrac) * 100 : 0), name: "Δcoverage / frame (%p)", yaxis: "y2", type: "bar", marker: { color: "rgba(120,120,120,.45)" } },
   ], baseLayout({ title: { text: "frame별 coverage", font: { size: 13 } }, xaxis: { title: xt, gridcolor: css("--line") },
     yaxis: { title: "coverage (%)", gridcolor: css("--line") }, yaxis2: { title: "Δ / frame (%p)", overlaying: "y", side: "right", showgrid: false },
-    shapes, hovermode: "x unified", bargap: 0 }), cfg).then(() => {
+    shapes, hovermode: "x unified", bargap: 0, margin: { l: 55, r: 65, t: 36, b: 45 } }), cfg).then(() => {
     const el = $("covPlot");
     if (!el.__click) { el.__click = true; el.on("plotly_click", (ev) => goFrame(ev.points[0].pointIndex)); }
     markCov(+$("frameSlider").value);
