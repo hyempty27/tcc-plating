@@ -14,7 +14,8 @@ export const DEFAULTS = {
   driftCorrect: true,
   borderPx: 10,
   masks: [[3480, 2000, 3840, 2160]],   // full-res px; default = Leica overlay
-  roi: null,            // [[x,y],...] full-res polygon (e.g. cathode outline); null = whole field
+  roi: null,
+  refEndT: null,        // s from first image: reference = the nRef frames just before this (charge start)            // [[x,y],...] full-res polygon (e.g. cathode outline); null = whole field
   defaultIntervalS: 15,
 };
 
@@ -273,7 +274,12 @@ export function makePhaseCorr(ref, W, H) {
 
 // ------------------------------------------------------------------ main analysis (streaming)
 export async function analyse(frames, p, onProgress) {
-  const sel = frames.filter((_, i) => i % p.frameStep === 0);
+  let sel = frames.filter((_, i) => i % p.frameStep === 0);
+  // charge start given: reference = last nRef frames of the rest, analysis starts there
+  if (p.refEndT != null && p.refEndT === p.refEndT) {
+    const e = sel.filter(f => f.t < p.refEndT).length;
+    if (e >= p.nRef) sel = sel.slice(e - p.nRef);
+  }
   const n = sel.length;
   if (n < p.nRef + p.persist + 1) throw new Error(`too few frames (${n}) for nRef=${p.nRef}`);
 

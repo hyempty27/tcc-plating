@@ -26,6 +26,18 @@
   </section>
 
   <section>
+    <h2>1-2. Charge 기준</h2>
+    <label>Charge 시작 시각 <small>(예: 2026-12-06 18:11:18)</small>
+      <input id="chargeStart" type="text" placeholder="YYYY-MM-DD HH:MM:SS"></label>
+    <div class="row"><label>rest <input id="restH" type="number" min="0" step="0.25" value="6"> h</label>
+      <button id="fillCharge" class="btn" type="button">첫 장 + rest</button></div>
+    <label>전류밀도 (mA/cm²) <small>면용량 = j × charge 시간</small>
+      <input id="jCurrent" type="number" min="0" step="0.01" value="0"></label>
+    <label class="row"><input id="refAtCharge" type="checkbox" checked> reference = charge 직전 N장</label>
+    <div id="chargeInfo" class="muted"></div>
+  </section>
+
+  <section>
     <h2>2. Parameters</h2>
     <label>Downsample
       <select id="downsample"><option>2</option><option selected>4</option><option>8</option></select></label>
@@ -147,13 +159,38 @@
     </section>
 
     <section id="tab-viewer" class="tab">
-      <label>frame <output id="frameV"></output>
-        <input id="frameSlider" type="range" min="0" value="0" step="1"></label>
+      <div class="navbar">
+        <button class="btn" data-step="-40">−10 min</button>
+        <button class="btn" data-step="-4">−1 min</button>
+        <button class="btn" data-step="-1">◀ 1장</button>
+        <button class="btn" data-step="1">1장 ▶</button>
+        <button class="btn" data-step="4">+1 min</button>
+        <button class="btn" data-step="40">+10 min</button>
+        <span class="muted">키보드 ← → 도 돼요</span>
+      </div>
+      <input id="frameSlider" type="range" min="0" value="0" step="1">
+      <div class="navbar">
+        <label>이동:
+          <select id="gotoKind">
+            <option value="charge_min">charge 후 (min)</option>
+            <option value="cap">면용량 (mAh/cm²)</option>
+            <option value="clock">시각 (HH:MM:SS 또는 날짜 포함)</option>
+            <option value="cov">coverage 도달 (%)</option>
+          </select></label>
+        <input id="gotoVal" type="text" size="18" placeholder="예: 30">
+        <button id="gotoBtn" class="btn">이동</button>
+        <button id="gotoCharge" class="btn">charge 시작 frame</button>
+      </div>
+      <div class="metrics" id="frameInfo"></div>
+      <div class="grid2">
       <div class="grid2">
         <div><div class="imgwrap"><canvas id="rawCanvas"></canvas></div><p class="muted">raw (overlay 포함)</p></div>
         <div><div class="imgwrap"><canvas id="relCanvas"></canvas></div>
           <p class="muted">ΔI/I vs reference. 파랑 = 밝아짐, 빨강 = 어두워짐, 검은 윤곽 = 이 시점까지 onset된 영역</p></div>
       </div>
+      <label class="row">x축 <select id="covX"><option value="charge">charge 후 시간 (h)</option><option value="cap">면용량 (mAh/cm²)</option><option value="clock">촬영 시각 기준 (h)</option></select>
+        <span class="muted">그래프를 클릭하면 그 frame으로 이동해요</span></label>
+      <div id="covPlot" class="plot"></div>
     </section>
 
     <section id="tab-cycler" class="tab">

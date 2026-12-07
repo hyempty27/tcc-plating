@@ -50,8 +50,55 @@ function readParams() {
     persist: +$("persist").value, blurSigma: +$("blurSigma").value, minBlobPx: +$("minBlobPx").value,
     driftCorrect: $("driftCorrect").checked, masks: parseMasks($("masks").value),
     roi: state.roi,
+    refEndT: $("refAtCharge").checked && chargeT() === chargeT() ? chargeT() : null,
   };
 }
+
+// ------------------------------------------------------------------ charge reference
+const pad = (n) => String(n).padStart(2, "0");
+const fmtClock = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+function parseClock(txt) { // -> seconds from first image, NaN if not possible
+  const t0 = state.meta?.t0; if (!t0 || !txt) return NaN;
+  txt = txt.trim();
+  let m = /^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})[ T_]+(\d{1,2}):?(\d{2}):?(\d{2})?$/.exec(txt);
+  if (m) return (new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +(m[6] || 0)) - t0) / 1000;
+  m = /^(\d{1,2}):?(\d{2}):?(\d{2})?$/.exec(txt);
+  if (m) {
+    let d = new Date(t0.getFullYear(), t0.getMonth(), t0.getDate(), +m[1], +m[2], +(m[3] || 0));
+    if (d < t0 - 60000) d = new Date(d.getTime() + 86400000); // next day
+    return (d - t0) / 1000;
+  }
+  return NaN;
+}
+function chargeT() { return parseClock($("chargeStart").value); }
+const jCur = () => Math.max(0, +$("jCurrent").value || 0);
+function frameDerived(i) { // for analysed frame i
+  const r = state.res, t = r.qc[i].t, c = chargeT();
+  const tc = c === c ? t - c : t;
+  return { t, tc, cap: jCur() * Math.max(0, tc) / 3600, clock: state.meta.t0 ? new Date(state.meta.t0.getTime() + t * 1000) : null };
+}
+function updateChargeInfo() {
+  const c = chargeT(), el = $("chargeInfo");
+  try { localStorage.setItem("tcc_charge", JSON.stringify({ s: $("chargeStart").value, j: $("jCurrent").value, rest: $("restH").value })); } catch {}
+  if (!state.frames) { el.textContent = ""; return; }
+  if (!state.meta.t0) { el.textContent = "파일명에 시각이 없어서 charge 시각을 쓸 수 없어요."; return; }
+  if ($("chargeStart").value && c !== c) { el.innerHTML = `<span style="color:var(--flag)">시각 형식을 못 읽었어요</span>`; return; }
+  if (c !== c) { el.textContent = "비워두면 첫 장부터 reference로 써요."; return; }
+  const before = state.frames.filter((f) => f.t < c).length, n = +$("nRef").value, step = +$("frameStep").value;
+  const nb = Math.floor(before / step);
+  const refTxt = $("refAtCharge").checked
+    ? (nb >= n ? `reference: charge 직전 ${n}장 (${(n * 15 * step / 60).toFixed(0)} min)` : `<span style="color:var(--flag)">charge 전 frame이 ${nb}장뿐이라 첫 장부터 reference로 써요</span>`)
+    : "reference: 첫 장부터";
+  el.innerHTML = `charge 시작 = ${before + 1}번째 사진 (${(c / 3600).toFixed(2)} h)<br>rest 구간 ${before}장 · ${refTxt}`;
+}
+["chargeStart", "jCurrent", "refAtCharge", "nRef", "frameStep"].forEach((id) => $(id).addEventListener("change", () => { updateChargeInfo(); if (state.res) { renderFrame(); renderCov(); } }));
+$("chargeStart").addEventListener("input", updateChargeInfo);
+$("fillCharge").addEventListener("click", () => {
+  if (!state.meta?.t0) return;
+  $("chargeStart").value = fmtClock(new Date(state.meta.t0.getTime() + (+$("restH").value || 0) * 3600000));
+  updateChargeInfo(); if (state.res) { renderFrame(); renderCov(); }
+});
+try { const c = JSON.parse(localStorage.getItem("tcc_charge")); if (c) { $("jCurrent").value = c.j ?? 0; $("restH").value = c.rest ?? 6; } } catch {}
 
 // ------------------------------------------------------------------ folder
 $("folder").addEventListener("change", async (e) => {
@@ -76,6 +123,7 @@ $("folder").addEventListener("change", async (e) => {
     } catch (err) { console.warn("metadata parse failed", err); }
   }
   $("run").disabled = false;
+  updateChargeInfo();
   await drawPreview();
 });
 $("masks").addEventListener("change", drawPreview);
@@ -251,6 +299,7 @@ async function renderAll() {
   drawMap();
   renderAreaPlot(); renderRegions(); renderEdge(); renderProfiles(); renderBlobs(); renderQC(); renderCycler();
   $("frameSlider").max = r.frames.length - 1; $("frameSlider").value = r.frames.length - 1;
+  renderCov();
 }
 
 function paintOnset(ctx, W, H, alpha, mode) {
@@ -416,24 +465,92 @@ function renderQC() {
 // ------------------------------------------------------------------ frame viewer
 let frameTimer = null;
 $("frameSlider").addEventListener("input", () => { clearTimeout(frameTimer); frameTimer = setTimeout(renderFrame, 120); });
+function goFrame(i) {
+  const r = state.res; if (!r) return;
+  $("frameSlider").value = Math.max(0, Math.min(r.frames.length - 1, Math.round(i)));
+  clearTimeout(frameTimer); frameTimer = setTimeout(renderFrame, 60);
+}
+document.querySelectorAll("[data-step]").forEach((b) => b.addEventListener("click", () => {
+  const s = +b.dataset.step, fs = state.res?.params.frameStep || 1;
+  goFrame(+$("frameSlider").value + (Math.round(s / fs) || Math.sign(s)));
+}));
+document.addEventListener("keydown", (e) => {
+  if (!$("tab-viewer").classList.contains("active") || /INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName) && document.activeElement.id !== "frameSlider") return;
+  if (e.key === "ArrowRight" || e.key === "ArrowLeft") { e.preventDefault(); goFrame(+$("frameSlider").value + (e.key === "ArrowRight" ? 1 : -1) * (e.shiftKey ? 4 : 1)); }
+});
+function nearestIdx(fn, target) {
+  const r = state.res; let best = 0, bd = Infinity;
+  for (let i = 0; i < r.qc.length; i++) { const d = Math.abs(fn(i) - target); if (d < bd) { bd = d; best = i; } }
+  return best;
+}
+$("gotoBtn").addEventListener("click", () => {
+  const r = state.res; if (!r) return;
+  const kind = $("gotoKind").value, v = $("gotoVal").value.trim();
+  if (kind === "charge_min") goFrame(nearestIdx((i) => frameDerived(i).tc / 60, +v));
+  if (kind === "cap") { if (!jCur()) { $("gotoVal").value = "전류밀도를 먼저 입력하세요"; return; } goFrame(nearestIdx((i) => frameDerived(i).cap, +v)); }
+  if (kind === "clock") { const t = parseClock(v); if (t === t) goFrame(nearestIdx((i) => r.qc[i].t, t)); }
+  if (kind === "cov") { const i = r.qc.findIndex((q) => q.platedFrac * 100 >= +v); goFrame(i < 0 ? r.qc.length - 1 : i); }
+});
+$("gotoVal").addEventListener("keydown", (e) => { if (e.key === "Enter") $("gotoBtn").click(); });
+$("gotoCharge").addEventListener("click", () => { const c = chargeT(); if (state.res && c === c) goFrame(nearestIdx((i) => state.res.qc[i].t, c)); });
+
 async function renderFrame() {
   const r = state.res; if (!r) return;
-  const i = +$("frameSlider").value, fr = r.frames[i];
-  $("frameV").textContent = `${fr.name} · ${(r.qc[i].t / 3600).toFixed(3)} h`;
+  const i = +$("frameSlider").value, fr = r.frames[i], q = r.qc[i], d = frameDerived(i);
+  const prev = i > 0 ? r.qc[i - 1].platedFrac : q.platedFrac;
+  const hasC = chargeT() === chargeT();
+  $("frameInfo").innerHTML = [
+    ["사진", fr.name.replace(/\.jpe?g$/i, "")],
+    [hasC ? "charge 후" : "첫 장부터", `${d.tc < 0 ? "−" : ""}${Math.floor(Math.abs(d.tc) / 3600)}h ${pad(Math.floor(Math.abs(d.tc) % 3600 / 60))}m ${pad(Math.round(Math.abs(d.tc) % 60))}s`],
+    ["면용량", jCur() ? `${d.cap.toFixed(3)} mAh/cm²` : "j 입력 필요"],
+    ["coverage (누적)", `${(q.platedFrac * 100).toFixed(2)} %`],
+    ["이 frame 변화 영역", q.hitFrac === q.hitFrac ? `${(q.hitFrac * 100).toFixed(2)} %` : "reference"],
+    ["Δcoverage (직전 대비)", `${((q.platedFrac - prev) * 100).toFixed(3)} %p`],
+  ].map(([k, v]) => `<div class="metric"><span>${k}</span><b>${v}</b></div>`).join("") + (q.flagAny ? `<div class="metric" style="border-color:var(--flag)"><span>QC flag</span><b style="color:var(--flag)">${["flagFocus", "flagIllum", "flagDriftJump", "flagGlobalChange"].filter((k) => q[k]).map((k) => k.slice(4)).join(", ")}</b></div>` : "");
+  markCov(i);
   const bmp = await createImageBitmap(fr.file, { resizeWidth: r.W, resizeHeight: r.H });
-  const rc = $("rawCanvas"); rc.width = r.W; rc.height = r.H; rc.getContext("2d").drawImage(bmp, 0, 0);
+  const rc = $("rawCanvas"); rc.width = r.W; rc.height = r.H; rc.getContext("2d").drawImage(bmp, 0, 0); strokeRoi(rc.getContext("2d"), r.scale);
   const rel = await tc.changeMap(r, i);
   const absv = []; for (let k = 0; k < rel.length; k += 13) if (rel[k] === rel[k]) absv.push(Math.abs(rel[k]));
   const lim = Math.max(0.05, tc.percentile(absv, 99.5));
   const c = $("relCanvas"); c.width = r.W; c.height = r.H;
-  const ctx = c.getContext("2d"), img = ctx.createImageData(r.W, r.H), d = img.data, t = r.qc[i].t;
+  const ctx = c.getContext("2d"), img = ctx.createImageData(r.W, r.H), dd = img.data, t = q.t;
   const on = (k) => r.onset[k] === r.onset[k] && r.onset[k] <= t;
   for (let k = 0; k < rel.length; k++) {
     let col = rel[k] === rel[k] ? rdbu(rel[k] / lim) : [200, 200, 200];
     if (on(k)) { const x = k % r.W; if (!on(k - 1) || !on(k + 1) || !on(k - r.W) || !on(k + r.W) || x === 0) col = [0, 0, 0]; }
-    d[4 * k] = col[0]; d[4 * k + 1] = col[1]; d[4 * k + 2] = col[2]; d[4 * k + 3] = 255;
+    dd[4 * k] = col[0]; dd[4 * k + 1] = col[1]; dd[4 * k + 2] = col[2]; dd[4 * k + 3] = 255;
   }
-  ctx.putImageData(img, 0, 0);
+  ctx.putImageData(img, 0, 0); strokeRoi(ctx, r.scale);
+}
+
+function covX(i) {
+  const k = $("covX").value, d = frameDerived(i);
+  return k === "cap" ? d.cap : k === "charge" ? d.tc / 3600 : d.t / 3600;
+}
+function renderCov() {
+  const r = state.res; if (!r) return;
+  const idx = r.qc.map((_, i) => i), x = idx.map(covX), k = $("covX").value;
+  const xt = k === "cap" ? "면용량 (mAh/cm²)" + (jCur() ? "" : " · j 입력 필요") : k === "charge" ? (chargeT() === chargeT() ? "charge 후 시간 (h)" : "첫 장부터 시간 (h)") : "첫 장부터 시간 (h)";
+  const c = chargeT();
+  const shapes = c === c && k !== "cap" ? [{ type: "line", x0: k === "charge" ? 0 : c / 3600, x1: k === "charge" ? 0 : c / 3600, yref: "paper", y0: 0, y1: 1, line: { color: "rgba(40,160,80,.7)", width: 1.5, dash: "dash" } }] : [];
+  Plotly.react("covPlot", [
+    { x, y: r.qc.map((q) => q.platedFrac * 100), name: "coverage 누적 (%)", line: { width: 2 } },
+    { x, y: r.qc.map((q) => q.hitFrac * 100), name: "이 frame 변화 영역 (%)", line: { dash: "dot", width: 1 } },
+    { x, y: r.qc.map((q, i) => i ? (q.platedFrac - r.qc[i - 1].platedFrac) * 100 : 0), name: "Δcoverage / frame (%p)", yaxis: "y2", type: "bar", marker: { color: "rgba(120,120,120,.45)" } },
+  ], baseLayout({ title: { text: "frame별 coverage", font: { size: 13 } }, xaxis: { title: xt, gridcolor: css("--line") },
+    yaxis: { title: "coverage (%)", gridcolor: css("--line") }, yaxis2: { title: "Δ / frame (%p)", overlaying: "y", side: "right", showgrid: false },
+    shapes, hovermode: "x unified", bargap: 0 }), cfg).then(() => {
+    const el = $("covPlot");
+    if (!el.__click) { el.__click = true; el.on("plotly_click", (ev) => goFrame(ev.points[0].pointIndex)); }
+    markCov(+$("frameSlider").value);
+  });
+}
+$("covX").addEventListener("change", renderCov);
+function markCov(i) {
+  const el = $("covPlot"); if (!el.layout || !state.res) return;
+  const x = covX(i), base = (el.layout.shapes || []).filter((s) => s.name !== "cur");
+  Plotly.relayout(el, { shapes: [...base, { name: "cur", type: "line", x0: x, x1: x, yref: "paper", y0: 0, y1: 1, line: { color: css("--accent"), width: 2 } }] });
 }
 
 // ------------------------------------------------------------------ cycler
@@ -472,7 +589,9 @@ function download(name, text, type = "text/csv") {
 document.querySelectorAll("[data-dl]").forEach((b) => b.addEventListener("click", () => {
   const r = state.res; if (!r) return;
   const k = b.dataset.dl;
-  if (k === "perframe") download("tcc_per_frame.csv", tc.toCSV(r.qc));
+  if (k === "perframe") download("tcc_per_frame.csv", tc.toCSV(r.qc.map((q, i) => { const d = frameDerived(i);
+    return { ...q, clock: d.clock ? fmtClock(d.clock) : "", t_charge_s: d.tc, areal_cap_mAh_cm2: d.cap, coverage_pct: q.platedFrac * 100,
+      dcoverage_pctp: i ? (q.platedFrac - r.qc[i - 1].platedFrac) * 100 : 0 }; })));
   if (k === "blobs") download("tcc_blobs.csv", tc.toCSV(state.onsetCyc ? state.blobs.map((x, i) => ({ ...x, ...state.onsetCyc[i] })) : state.blobs));
   if (k === "regions") download("tcc_regions.csv", tc.toCSV(r.qc.map((q, i) => Object.fromEntries([["t_s", q.t], ...state.regions.map((c) => [c.name, c.y[i]])]))));
   if (k === "edge") download("tcc_edge_distance.csv", tc.toCSV(state.edge || []));
