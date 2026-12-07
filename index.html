@@ -64,10 +64,19 @@
 </aside>
 
 <main>
-  <div id="empty" class="empty">
-    <canvas id="preview"></canvas>
-    <p class="muted">왼쪽에서 이미지 폴더를 선택하세요. 첫 장과 mask 영역(빨간 박스)이 여기에 보여요.</p>
-  </div>
+  <details id="setup" class="setup" open>
+    <summary>분석 영역 (ROI) 설정 <span id="roiStatus" class="muted">ROI 없음: 시야 전체 분석</span></summary>
+    <div class="roibar">
+      <button id="roiDraw" class="btn">양극 영역 그리기</button>
+      <button id="roiRect" class="btn">사각형으로 그리기</button>
+      <button id="roiUndo" class="btn">점 하나 취소</button>
+      <button id="roiClear" class="btn">ROI 지우기</button>
+      <label class="row">미리보기 frame
+        <select id="previewWhich"><option value="first">첫 장</option><option value="last" selected>마지막 장</option></select></label>
+    </div>
+    <p class="muted" id="roiHelp">왼쪽에서 이미지 폴더를 선택하세요. 양극 경계가 잘 보이는 장(보통 마지막 장)에서 그리면 편해요.</p>
+    <div class="imgwrap"><canvas id="preview"></canvas></div>
+  </details>
 
   <div id="results" hidden>
     <nav class="tabs">
@@ -110,6 +119,10 @@
         </div>
       </div>
       <div id="regionCurves" class="plot"></div>
+      <h3>양극 가장자리에서의 거리별 plating</h3>
+      <label class="row">bin 폭 (µm, µm/px 없으면 px) <input id="edgeBin" type="number" min="1" value="50"></label>
+      <div class="grid2"><div id="edgeFinal" class="plot small"></div><div id="edgeCurves" class="plot small"></div></div>
+      <p class="muted">ROI 경계(양극 가장자리)에서 안쪽으로 얼마나 떨어져 있는지에 따라 묶었어요. ROI가 없으면 시야 가장자리 기준이에요.</p>
       <label class="row">profile smoothing (px) <input id="smooth" type="number" min="1" max="101" step="2" value="21"></label>
       <div class="grid2"><div id="profX" class="plot small"></div><div id="profY" class="plot small"></div></div>
       <h3>Blob (nucleus) table</h3>
@@ -160,7 +173,8 @@
         <button class="btn" data-dl="regions">region curves CSV</button>
         <button class="btn" data-dl="onsetpng">onset map PNG</button>
         <button class="btn" data-dl="onsetcsv">onset map CSV (downsampled grid)</button>
-        <button class="btn" data-dl="params">parameters JSON</button>
+        <button class="btn" data-dl="edge">edge-distance profile CSV</button>
+        <button class="btn" data-dl="params">parameters JSON (ROI 좌표 포함)</button>
       </div>
     </section>
   </div>

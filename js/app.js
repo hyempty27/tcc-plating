@@ -1,7 +1,10 @@
 import * as tc from "./core.js";
 
 const $ = (id) => document.getElementById(id);
-const state = { frames: null, meta: null, res: null, blobs: [], cyc: null, cycAligned: null, mapMode: "onset" };
+const state = { frames: null, meta: null, res: null, blobs: [], cyc: null, cycAligned: null, mapMode: "onset",
+  roi: loadRoi(), roiMode: null, roiTmp: [], full: null, pv: null };
+function loadRoi() { try { const r = JSON.parse(localStorage.getItem("tcc_roi")); return Array.isArray(r) && r.length >= 3 ? r : null; } catch { return null; } }
+function saveRoi() { try { state.roi ? localStorage.setItem("tcc_roi", JSON.stringify(state.roi)) : localStorage.removeItem("tcc_roi"); } catch {} }
 
 // ------------------------------------------------------------------ theme helpers
 const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
@@ -46,6 +49,7 @@ function readParams() {
     polarity: $("polarity").value, relThr: +$("relThr").value, zThr: +$("zThr").value,
     persist: +$("persist").value, blurSigma: +$("blurSigma").value, minBlobPx: +$("minBlobPx").value,
     driftCorrect: $("driftCorrect").checked, masks: parseMasks($("masks").value),
+    roi: state.roi,
   };
 }
 
@@ -76,15 +80,99 @@ $("folder").addEventListener("change", async (e) => {
 });
 $("masks").addEventListener("change", drawPreview);
 
+$("previewWhich").addEventListener("change", () => { state.pv = null; drawPreview(); });
+
 async function drawPreview() {
   if (!state.frames) return;
-  const f = state.frames[0].file;
-  const bmp = await createImageBitmap(f, { resizeWidth: 960, resizeQuality: "medium" });
-  const c = $("preview"); c.width = bmp.width; c.height = bmp.height;
+  const fr = $("previewWhich").value === "last" ? state.frames[state.frames.length - 1] : state.frames[0];
+  if (!state.pv || state.pv.name !== fr.name) {
+    state.full = await tc.imageSize(fr.file);
+    state.pv = { name: fr.name, bmp: await createImageBitmap(fr.file, { resizeWidth: 960, resizeQuality: "medium" }) };
+  }
+  const bmp = state.pv.bmp, c = $("preview");
+  c.width = bmp.width; c.height = bmp.height;
   const ctx = c.getContext("2d"); ctx.drawImage(bmp, 0, 0);
-  const full = await tc.imageSize(f), s = bmp.width / full.w;
+  const s = bmp.width / state.full.w;
   ctx.strokeStyle = "#ff3030"; ctx.lineWidth = 2;
   for (const [x0, y0, x1, y1] of parseMasks($("masks").value)) ctx.strokeRect(x0 * s, y0 * s, (x1 - x0) * s, (y1 - y0) * s);
+  const poly = state.roiMode ? state.roiTmp : state.roi;
+  if (poly && poly.length) {
+    if (!state.roiMode && poly.length >= 3) { // dim outside ROI
+      ctx.save(); ctx.fillStyle = "rgba(0,0,0,0.45)"; ctx.beginPath(); ctx.rect(0, 0, c.width, c.height);
+      poly.forEach(([x, y], i) => (i ? ctx.lineTo(x * s, y * s) : ctx.moveTo(x * s, y * s))); ctx.closePath();
+      ctx.fill("evenodd"); ctx.restore();
+    }
+    ctx.strokeStyle = "#ffd400"; ctx.lineWidth = 2; ctx.beginPath();
+    poly.forEach(([x, y], i) => (i ? ctx.lineTo(x * s, y * s) : ctx.moveTo(x * s, y * s)));
+    if (!state.roiMode) ctx.closePath();
+    ctx.stroke();
+    ctx.fillStyle = "#ffd400";
+    if (state.roiMode) poly.forEach(([x, y]) => { ctx.beginPath(); ctx.arc(x * s, y * s, 4, 0, 7); ctx.fill(); });
+  }
+  updateRoiStatus();
+}
+
+function polyArea(p) { let A = 0; for (let i = 0, j = p.length - 1; i < p.length; j = i++) A += (p[j][0] + p[i][0]) * (p[j][1] - p[i][1]); return Math.abs(A / 2); }
+function updateRoiStatus() {
+  const um = +$("umPerPx").value || 0;
+  if (state.roiMode === "poly") $("roiStatus").textContent = `그리는 중: 점 ${state.roiTmp.length}개 (첫 점 근처 클릭 또는 더블클릭으로 닫기, Esc 취소)`;
+  else if (state.roiMode === "rect") $("roiStatus").textContent = "그리는 중: 드래그해서 사각형 지정 (Esc 취소)";
+  else if (state.roi) {
+    const A = polyArea(state.roi);
+    $("roiStatus").textContent = `ROI 설정됨 (점 ${state.roi.length}개 · ${um ? (A * um * um / 1e6).toFixed(2) + " mm²" : Math.round(A) + " px²"}) · 이 영역만 분석`;
+  } else $("roiStatus").textContent = "ROI 없음: 시야 전체 분석";
+  $("roiDraw").classList.toggle("on", state.roiMode === "poly");
+  $("roiRect").classList.toggle("on", state.roiMode === "rect");
+  $("preview").classList.toggle("drawing", !!state.roiMode);
+}
+function toFull(ev) {
+  const c = $("preview"), r = c.getBoundingClientRect(), s = c.width / state.full.w;
+  return [((ev.clientX - r.left) * c.width / r.width) / s, ((ev.clientY - r.top) * c.height / r.height) / s];
+}
+function startRoi(mode) {
+  if (!state.frames) return;
+  $("setup").open = true; state.roiMode = mode; state.roiTmp = [];
+  $("roiHelp").textContent = mode === "poly"
+    ? "양극 경계를 따라 꼭짓점을 클릭하세요. 둥근 모서리는 점을 몇 개 더 찍으면 돼요. 첫 점 근처를 클릭하거나 더블클릭하면 닫혀요."
+    : "양극 영역을 드래그해서 감싸세요.";
+  drawPreview();
+}
+function finishRoi(poly) {
+  state.roiMode = null; state.roiTmp = [];
+  if (poly && poly.length >= 3) { state.roi = poly.map(([x, y]) => [Math.round(x), Math.round(y)]); saveRoi(); }
+  $("roiHelp").textContent = "ROI 밖은 어둡게 표시돼요. 바꾸려면 다시 그리세요. Run analysis를 다시 누르면 이 영역만 분석해요.";
+  drawPreview();
+}
+$("roiDraw").addEventListener("click", () => startRoi("poly"));
+$("roiRect").addEventListener("click", () => startRoi("rect"));
+$("roiUndo").addEventListener("click", () => { if (state.roiMode === "poly") { state.roiTmp.pop(); drawPreview(); } });
+$("roiClear").addEventListener("click", () => { state.roi = null; state.roiMode = null; saveRoi(); drawPreview(); });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && state.roiMode) { state.roiMode = null; drawPreview(); } });
+let rectStart = null;
+$("preview").addEventListener("mousedown", (e) => { if (state.roiMode === "rect") rectStart = toFull(e); });
+$("preview").addEventListener("mousemove", (e) => {
+  if (state.roiMode === "rect" && rectStart) {
+    const [x, y] = toFull(e), [x0, y0] = rectStart;
+    state.roiTmp = [[x0, y0], [x, y0], [x, y], [x0, y]]; drawPreview();
+  }
+});
+$("preview").addEventListener("mouseup", () => {
+  if (state.roiMode === "rect" && rectStart) { rectStart = null; finishRoi(state.roiTmp); }
+});
+$("preview").addEventListener("click", (e) => {
+  if (state.roiMode !== "poly") return;
+  const p = toFull(e), t = state.roiTmp;
+  const near = t.length >= 3 && Math.hypot(p[0] - t[0][0], p[1] - t[0][1]) < 40;
+  if (near) return finishRoi(t);
+  t.push(p); drawPreview();
+});
+$("preview").addEventListener("dblclick", () => { if (state.roiMode === "poly") finishRoi(state.roiTmp); });
+
+function strokeRoi(ctx, scale) {
+  const poly = state.res?.params.roi; if (!poly) return;
+  ctx.save(); ctx.strokeStyle = "#ffd400"; ctx.lineWidth = 1.5; ctx.beginPath();
+  poly.forEach(([x, y], i) => (i ? ctx.lineTo(x * scale, y * scale) : ctx.moveTo(x * scale, y * scale)));
+  ctx.closePath(); ctx.stroke(); ctx.restore();
 }
 
 // ------------------------------------------------------------------ run
@@ -143,7 +231,7 @@ function flagShapes(xs) {
 
 async function renderAll() {
   const r = state.res;
-  $("empty").hidden = true; $("results").hidden = false;
+  $("setup").open = false; $("results").hidden = false;
   const um = +$("umPerPx").value || 0;
   state.blobs = tc.blobTable(r, um);
   const ft = flaggedTimes(), tol = r.params.persist * 15 * r.params.frameStep;
@@ -161,7 +249,7 @@ async function renderAll() {
 
   await drawOverview();
   drawMap();
-  renderAreaPlot(); renderRegions(); renderProfiles(); renderBlobs(); renderQC(); renderCycler();
+  renderAreaPlot(); renderRegions(); renderEdge(); renderProfiles(); renderBlobs(); renderQC(); renderCycler();
   $("frameSlider").max = r.frames.length - 1; $("frameSlider").value = r.frames.length - 1;
 }
 
@@ -188,6 +276,7 @@ async function drawOverview() {
   const bmp = await createImageBitmap(r.frames[r.frames.length - 1].file, { resizeWidth: r.W, resizeHeight: r.H });
   ctx.drawImage(bmp, 0, 0);
   paintOnset(ctx, r.W, r.H, 0.65, "onset");
+  strokeRoi(ctx, r.scale);
   legendOnset($("ovLegend"));
 }
 function drawMap() {
@@ -206,10 +295,12 @@ function drawMap() {
       d[4 * k] = c[0]; d[4 * k + 1] = c[1]; d[4 * k + 2] = c[2]; d[4 * k + 3] = 255;
     }
     ctx.putImageData(img, 0, 0);
+    strokeRoi(ctx, r.scale);
     $("mapLegend").innerHTML = `max |ΔI/I| 0 <div class="ramp" style="background:${turboCss()}"></div> ${(hi * 100).toFixed(1)} % · 현재 threshold ${(r.params.relThr * 100).toFixed(0)} %`;
     return;
   }
   paintOnset(ctx, r.W, r.H, 1, state.mapMode);
+  strokeRoi(ctx, r.scale);
   if (state.mapMode === "onset") legendOnset($("mapLegend"));
   else $("mapLegend").innerHTML = `<span style="color:#b2182b">■ darker</span> <span style="color:#2166ac">■ brighter</span> (onset 시점의 ΔI/I 부호)`;
 }
@@ -227,13 +318,31 @@ function renderRegions() {
   const r = state.res, gy = +$("gy").value, gx = +$("gx").value;
   state.regions = tc.regionCurves(r, gy, gx);
   const z = []; for (let i = 0; i < gy; i++) z.push(state.regions.slice(i * gx, (i + 1) * gx).map((c) => +(c.y[c.y.length - 1] * 100).toFixed(2)));
-  Plotly.react("regionGrid", [{ z, type: "heatmap", colorscale: "Blues", text: z, texttemplate: "%{text}", showscale: false }],
-    baseLayout({ title: { text: "Final plated % per region", font: { size: 13 } }, yaxis: { autorange: "reversed", showgrid: false }, xaxis: { showgrid: false } }), cfg);
+  Plotly.react("regionGrid", [{ z, type: "heatmap", colorscale: "Blues", reversescale: true, text: z, texttemplate: "%{text}", showscale: false }],
+    baseLayout({ title: { text: r.params.roi ? "Final plated % per region (ROI 범위)" : "Final plated % per region", font: { size: 13 } }, yaxis: { autorange: "reversed", showgrid: false }, xaxis: { showgrid: false } }), cfg);
   const t = r.qc.map((x) => x.t / 3600);
   Plotly.react("regionCurves", state.regions.map((c) => ({ x: t, y: c.y.map((v) => v * 100), name: c.name })),
     baseLayout({ title: { text: "Plated area vs time per region", font: { size: 13 } }, xaxis: { title: "time (h)", gridcolor: css("--line") }, yaxis: { title: "plated %", gridcolor: css("--line") } }), cfg);
 }
 ["gy", "gx"].forEach((id) => $(id).addEventListener("change", () => state.res && renderRegions()));
+
+function renderEdge() {
+  const r = state.res, um = +$("umPerPx").value || 0, unit = um ? "µm" : "px";
+  const binFull = Math.max(1, +$("edgeBin").value) / (um || 1);
+  const rows = tc.edgeDistanceProfile(r, binFull).filter((b) => b.n_px >= 20);
+  state.edge = rows.map(({ curve, ...x }) => ({ ...x, dist: x.dist_full_px * (um || 1) }));
+  const dist = rows.map((b) => b.dist_full_px * (um || 1));
+  Plotly.react("edgeFinal", [
+    { x: dist, y: rows.map((b) => b.plated_frac_final * 100), name: "final plated %", mode: "lines+markers" },
+    { x: dist, y: rows.map((b) => b.onset_median_s / 3600), name: "median onset (h)", yaxis: "y2", mode: "markers" },
+  ], baseLayout({ title: { text: "가장자리로부터 거리별 plated %", font: { size: 13 } }, xaxis: { title: `양극 가장자리에서 거리 (${unit})`, gridcolor: css("--line") },
+    yaxis: { title: "plated %", gridcolor: css("--line") }, yaxis2: { title: "onset (h)", overlaying: "y", side: "right", showgrid: false } }), cfg);
+  const t = r.qc.map((q) => q.t / 3600), n = rows.length;
+  const pick = n <= 6 ? rows : [0, 1, 2, Math.floor(n / 3), Math.floor(2 * n / 3), n - 1].map((i) => rows[i]);
+  Plotly.react("edgeCurves", pick.map((b) => ({ x: t, y: b.curve.map((v) => v * 100), name: `${(b.dist_full_px * (um || 1)).toFixed(0)} ${unit}` })),
+    baseLayout({ title: { text: "거리 구간별 plated area vs time", font: { size: 13 } }, xaxis: { title: "time (h)", gridcolor: css("--line") }, yaxis: { title: "plated %", gridcolor: css("--line") } }), cfg);
+}
+$("edgeBin").addEventListener("change", () => state.res && renderEdge());
 
 function renderProfiles() {
   const r = state.res, w = +$("smooth").value, um = +$("umPerPx").value || 0;
@@ -366,6 +475,7 @@ document.querySelectorAll("[data-dl]").forEach((b) => b.addEventListener("click"
   if (k === "perframe") download("tcc_per_frame.csv", tc.toCSV(r.qc));
   if (k === "blobs") download("tcc_blobs.csv", tc.toCSV(state.onsetCyc ? state.blobs.map((x, i) => ({ ...x, ...state.onsetCyc[i] })) : state.blobs));
   if (k === "regions") download("tcc_regions.csv", tc.toCSV(r.qc.map((q, i) => Object.fromEntries([["t_s", q.t], ...state.regions.map((c) => [c.name, c.y[i]])]))));
+  if (k === "edge") download("tcc_edge_distance.csv", tc.toCSV(state.edge || []));
   if (k === "params") download("tcc_params.json", JSON.stringify({ ...r.params, frames: r.frames.length, first: r.frames[0].name }, null, 2), "application/json");
   if (k === "onsetpng") { const a = document.createElement("a"); a.href = $("mapCanvas").toDataURL("image/png"); a.download = "tcc_onset_map.png"; a.click(); }
   if (k === "onsetcsv") {

@@ -9,8 +9,9 @@ Leica 광학현미경 operando 이미지(15 s 간격, ~24 h, ~5,760장)에서 Li
 
 ## 사용
 1. **이미지 폴더 선택**: `Leica_YYYY-MM-DD HHMMSS.jpeg` 파일들 (+ `.metadata`가 있으면 µm/px 자동 입력)
-2. 파라미터 확인 후 **Run analysis**
-3. Overview / Spatial / Artifact QC / Frame viewer / Cycler sync / Export
+2. (선택) **분석 영역(ROI)**: 미리보기에서 "양극 영역 그리기"로 양극 경계를 클릭해 다각형을 그리면 그 안만 분석. 브라우저에 기억됨
+3. 파라미터 확인 후 **Run analysis**
+4. Overview / Spatial / Artifact QC / Frame viewer / Cycler sync / Export
 
 ## 파이프라인
 1. timestamp: 파일명 (없으면 15 s 고정 간격)
@@ -21,7 +22,7 @@ Leica 광학현미경 operando 이미지(15 s 간격, ~24 h, ~5,760장)에서 Li
 6. 변화: |ΔI/I| > threshold **AND** |z| > threshold가 `persistence` frame 연속 → onset time 기록,
    onset 시점의 부호로 darker / brighter 구분
 7. 출력: onset-time map, contrast map, max |ΔI/I| map, plated area(t), region별 area(t),
-   x/y profile, blob(nucleus) 표, cycler V와 onset 동기화
+   x/y profile, 양극 가장자리로부터 거리별 plated %·onset, blob(nucleus) 표, cycler V와 onset 동기화
 
 ## Artifact QC
 | flag | 기준 | 의심 원인 |

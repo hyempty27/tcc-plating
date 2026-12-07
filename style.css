@@ -72,3 +72,11 @@ td:first-child, th:first-child { text-align: left; }
   .grid2 { grid-template-columns: 1fr; }
   main { padding: 16px; }
 }
+
+.setup { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px; margin-bottom: 14px; }
+.setup summary { cursor: pointer; font-weight: 600; }
+.setup summary .muted { font-weight: 400; margin-left: 8px; }
+.roibar { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 4px; align-items: center; }
+.roibar .btn.on { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+#preview { cursor: default; }
+#preview.drawing { cursor: crosshair; }

@@ -14,6 +14,7 @@ export const DEFAULTS = {
   driftCorrect: true,
   borderPx: 10,
   masks: [[3480, 2000, 3840, 2160]],   // full-res px; default = Leica overlay
+  roi: null,            // [[x,y],...] full-res polygon (e.g. cathode outline); null = whole field
   defaultIntervalS: 15,
 };
 
@@ -56,8 +57,44 @@ export async function readGray(file, W, H) {
   return g;
 }
 
-export function buildValid(W, H, masks, scale, border) {
-  const v = new Uint8Array(W * H).fill(1);
+// rasterise polygon (full-res coords) to a W x H mask (scanline, even-odd)
+export function polygonMask(poly, W, H, scale) {
+  const m = new Uint8Array(W * H);
+  const P = poly.map(([x, y]) => [x * scale, y * scale]);
+  for (let y = 0; y < H; y++) {
+    const yc = y + 0.5, xs = [];
+    for (let i = 0, j = P.length - 1; i < P.length; j = i++) {
+      const [xi, yi] = P[i], [xj, yj] = P[j];
+      if ((yi > yc) !== (yj > yc)) xs.push(xi + (yc - yi) * (xj - xi) / (yj - yi));
+    }
+    xs.sort((a, b) => a - b);
+    for (let k = 0; k + 1 < xs.length; k += 2) {
+      const a = Math.max(0, Math.ceil(xs[k] - 0.5)), b = Math.min(W, Math.floor(xs[k + 1] - 0.5) + 1);
+      if (b > a) m.fill(1, y * W + a, y * W + b);
+    }
+  }
+  return m;
+}
+
+// chamfer (3-4) distance to the outside of mask, in px of the mask grid
+export function distanceInside(mask, W, H) {
+  const INF = 1e9, d = new Float32Array(W * H);
+  for (let k = 0; k < d.length; k++) d[k] = mask[k] ? INF : 0;
+  const at = (x, y) => (x < 0 || y < 0 || x >= W || y >= H ? 0 : d[y * W + x]);
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const k = y * W + x; if (!d[k]) continue;
+    d[k] = Math.min(d[k], at(x - 1, y) + 3, at(x, y - 1) + 3, at(x - 1, y - 1) + 4, at(x + 1, y - 1) + 4);
+  }
+  for (let y = H - 1; y >= 0; y--) for (let x = W - 1; x >= 0; x--) {
+    const k = y * W + x; if (!d[k]) continue;
+    d[k] = Math.min(d[k], at(x + 1, y) + 3, at(x, y + 1) + 3, at(x + 1, y + 1) + 4, at(x - 1, y + 1) + 4);
+  }
+  for (let k = 0; k < d.length; k++) d[k] /= 3;
+  return d;
+}
+
+export function buildValid(W, H, masks, scale, border, roi) {
+  const v = roi && roi.length >= 3 ? polygonMask(roi, W, H, scale) : new Uint8Array(W * H).fill(1);
   for (const [x0, y0, x1, y1] of masks) {
     const a = Math.max(0, Math.floor(x0 * scale)), b = Math.min(W, Math.ceil(x1 * scale));
     const c = Math.max(0, Math.floor(y0 * scale)), e = Math.min(H, Math.ceil(y1 * scale));
@@ -243,9 +280,12 @@ export async function analyse(frames, p, onProgress) {
   const full = await imageSize(sel[0].file);
   const W = Math.round(full.w / p.downsample), H = Math.round(full.h / p.downsample);
   const scale = W / full.w;
-  const valid = buildValid(W, H, p.masks, scale, p.borderPx);
+  const valid = buildValid(W, H, p.masks, scale, p.borderPx, p.roi);
+  let nIn = 0; for (let i = 0; i < valid.length; i++) nIn += valid[i];
+  if (nIn < 100) throw new Error("ROI가 너무 작거나 mask와 겹쳐요");
   const vIdx = [];
-  for (let i = 0; i < W * H; i += 7) if (valid[i]) vIdx.push(i);
+  const stride = Math.max(1, Math.min(7, Math.floor(nIn / 20000)));
+  for (let i = 0; i < W * H; i += stride) if (valid[i]) vIdx.push(i);
   const sIdx = Uint32Array.from(vIdx);
   let nValid = 0; for (let i = 0; i < valid.length; i++) nValid += valid[i];
 
@@ -409,13 +449,24 @@ export function blobTable(res, umPerPx) {
   return rows;
 }
 
+export function validBBox(valid, W, H) {
+  let x0 = W, y0 = H, x1 = -1, y1 = -1;
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (valid[y * W + x]) {
+    if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+  }
+  return x1 < 0 ? [0, 0, W, H] : [x0, y0, x1 + 1, y1 + 1];
+}
+
+// grid over the ROI bounding box (whole field if no ROI)
 export function regionCurves(res, gy, gx) {
-  const { onset, valid, W, H, qc } = res;
+  const { onset, valid, W, qc } = res;
+  const [bx0, by0, bx1, by1] = validBBox(valid, W, res.H);
+  const bw = bx1 - bx0, bh = by1 - by0;
   const out = [];
   for (let r = 0; r < gy; r++) for (let c = 0; c < gx; c++) {
     const vals = []; let nv = 0;
-    for (let y = Math.floor(r * H / gy); y < Math.floor((r + 1) * H / gy); y++)
-      for (let x = Math.floor(c * W / gx); x < Math.floor((c + 1) * W / gx); x++) {
+    for (let y = by0 + Math.floor(r * bh / gy); y < by0 + Math.floor((r + 1) * bh / gy); y++)
+      for (let x = bx0 + Math.floor(c * bw / gx); x < bx0 + Math.floor((c + 1) * bw / gx); x++) {
         const k = y * W + x; if (valid[k]) nv++; if (onset[k] === onset[k]) vals.push(onset[k]);
       }
     vals.sort((a, b) => a - b);
@@ -424,6 +475,32 @@ export function regionCurves(res, gy, gx) {
     out.push({ name: `R${r + 1}C${c + 1}`, y });
   }
   return out;
+}
+
+// plated fraction & onset vs distance from the ROI (cathode) edge
+// binFull: bin width in full-res px. Returns rows per bin.
+export function edgeDistanceProfile(res, binFull) {
+  const { W, H, valid, onset, scale, qc } = res;
+  const roi = res.params.roi;
+  const inside = roi && roi.length >= 3 ? polygonMask(roi, W, H, scale) : (() => {
+    const m = new Uint8Array(W * H);
+    for (let y = 1; y < H - 1; y++) for (let x = 1; x < W - 1; x++) m[y * W + x] = 1; return m; })();
+  const d = distanceInside(inside, W, H);
+  const bins = new Map();
+  for (let k = 0; k < W * H; k++) {
+    if (!valid[k]) continue;
+    const b = Math.floor((d[k] / scale) / binFull);
+    let e = bins.get(b); if (!e) bins.set(b, (e = { n: 0, on: [] }));
+    e.n++; if (onset[k] === onset[k]) e.on.push(onset[k]);
+  }
+  const tEnd = qc[qc.length - 1].t;
+  return [...bins.entries()].sort((a, b) => a[0] - b[0]).map(([b, e]) => {
+    e.on.sort((x, y) => x - y);
+    const at = (t) => { let lo = 0, hi = e.on.length; while (lo < hi) { const m = (lo + hi) >> 1; if (e.on[m] <= t) lo = m + 1; else hi = m; } return lo / e.n; };
+    return { dist_full_px: (b + 0.5) * binFull, n_px: e.n, plated_frac_final: at(tEnd),
+      onset_p10_s: e.on.length ? e.on[Math.floor(0.1 * (e.on.length - 1))] : NaN,
+      onset_median_s: e.on.length ? e.on[e.on.length >> 1] : NaN, curve: qc.map(q => at(q.t)) };
+  });
 }
 
 // dI/I map of one frame vs reference (frame viewer)
