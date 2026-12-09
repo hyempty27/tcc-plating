@@ -13,6 +13,11 @@ Leica 광학현미경 operando 이미지(15 s 간격, ~24 h, ~5,760장)에서 Li
 3. 파라미터 확인 후 **Run analysis**
 4. Overview / Spatial / Artifact QC / Frame viewer / Cycler sync / Export
 
+## 영상 (타임랩스)
+- 폴더만 골라도 재생 가능. 구간(charge 후 min), 사진 간격, fps, 크기(960/1920), ROI crop 선택
+- 시각·charge 후 시간·면용량·coverage 글자, scale bar, ROI 윤곽, plating 영역 overlay(분석 후)
+- **MP4로 저장**: WebCodecs H.264 + mp4-muxer, 실시간보다 빠르게 인코딩. 미지원 브라우저는 MediaRecorder로 대체
+
 ## 파이프라인
 1. timestamp: 파일명 (없으면 15 s 고정 간격)
 2. mask: 우하단 날짜/배율 overlay + 가장자리
@@ -43,4 +48,5 @@ Vercel → Add New Project → 이 GitHub repo Import → Framework preset **Oth
 ## 파일
 - `index.html`, `style.css`
 - `js/core.js` 분석 엔진, `js/worker.js` Web Worker, `js/app.js` UI
-- `vendor/plotly-2.35.2.min.js` (MIT)
+- `js/movie.js` 영상 재생/저장
+- `vendor/plotly-2.35.2.min.js`, `vendor/mp4-muxer-5.1.5.mjs` (MIT)

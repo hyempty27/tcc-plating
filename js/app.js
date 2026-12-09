@@ -124,6 +124,7 @@ $("folder").addEventListener("change", async (e) => {
   }
   $("run").disabled = false;
   updateChargeInfo();
+  window.dispatchEvent(new Event("tcc:frames"));
   await drawPreview();
 });
 $("masks").addEventListener("change", drawPreview);
@@ -244,6 +245,7 @@ $("run").addEventListener("click", () => {
       const res = m.res;
       res.frames = res.frameIdx.map((i) => state.frames[i]);
       state.res = res;
+      window.dispatchEvent(new Event("tcc:result"));
       window.__tccRes = res; // for debugging / automated checks
       await renderAll();
     } else {
@@ -603,3 +605,6 @@ document.querySelectorAll("[data-dl]").forEach((b) => b.addEventListener("click"
     download("tcc_onset_map_s.csv", rows.join("\n"));
   }
 }));
+
+// ------------------------------------------------------------------ shared with movie.js
+window.tccApp = { state, chargeT, jCur, fmtClock, pad, getUm: () => +$("umPerPx").value || 0 };

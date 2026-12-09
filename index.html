@@ -90,6 +90,37 @@
     <div class="imgwrap"><canvas id="preview"></canvas></div>
   </details>
 
+  <details id="movie" class="setup">
+    <summary>영상 (타임랩스 재생 · MP4 저장) <span id="movieStatus" class="muted">폴더를 고르면 쓸 수 있어요</span></summary>
+    <div class="moviegrid">
+      <label>시작 <small id="mvUnit1">(charge 후 min, 비우면 처음)</small><input id="mvStart" type="number" step="1"></label>
+      <label>끝 <small id="mvUnit2">(비우면 끝까지)</small><input id="mvEnd" type="number" step="1"></label>
+      <label>사진 간격
+        <select id="mvEvery"><option value="1">1장마다 (15 s)</option><option value="2">2장마다</option><option value="4">4장마다 (1 min)</option>
+          <option value="8" selected>8장마다 (2 min)</option><option value="20">20장마다 (5 min)</option><option value="40">40장마다 (10 min)</option></select></label>
+      <label>영상 속도 (fps)
+        <select id="mvFps"><option value="5">5 fps</option><option value="10" selected>10 fps</option><option value="15">15 fps</option><option value="24">24 fps</option><option value="30">30 fps</option></select></label>
+      <label>크기
+        <select id="mvSize"><option value="960" selected>960 px 폭</option><option value="1920">1920 px 폭</option></select></label>
+      <label>표시할 영상
+        <select id="mvLayer"><option value="raw" selected>원본 사진</option><option value="onset">원본 + plating 영역 (분석 후)</option></select></label>
+    </div>
+    <div class="roibar">
+      <label class="row"><input id="mvText" type="checkbox" checked> 시각 · charge 후 시간 · 면용량</label>
+      <label class="row"><input id="mvCov" type="checkbox" checked> coverage % (분석 후)</label>
+      <label class="row"><input id="mvBar" type="checkbox" checked> scale bar</label>
+      <label class="row"><input id="mvRoi" type="checkbox" checked> ROI 윤곽</label>
+      <label class="row"><input id="mvCrop" type="checkbox"> ROI 영역만 잘라서</label>
+    </div>
+    <div class="roibar">
+      <button id="mvPlay" class="btn" disabled>▶ 재생</button>
+      <button id="mvSave" class="btn" disabled>MP4로 저장</button>
+      <input id="mvPos" type="range" min="0" value="0" step="1" style="flex:1;min-width:160px">
+      <span id="mvInfo" class="muted"></span>
+    </div>
+    <div class="imgwrap"><canvas id="mvCanvas"></canvas></div>
+  </details>
+
   <div id="results" hidden>
     <nav class="tabs">
       <button data-tab="overview" class="active">Overview</button>
@@ -217,5 +248,6 @@
 </main>
 </div>
 <script type="module" src="js/app.js"></script>
+<script type="module" src="js/movie.js"></script>
 </body>
 </html>
