@@ -13,6 +13,11 @@ Leica 광학현미경 operando 이미지(15 s 간격, ~24 h, ~5,760장)에서 Li
 3. 파라미터 확인 후 **Run analysis**
 4. Overview / Spatial / Artifact QC / Frame viewer / Cycler sync / Export
 
+## 면용량별 이미지 figure
+- 원하는 면용량(mAh/cm²), charge 후 시간 또는 시각을 쉼표로 입력하면 가장 가까운 사진을 골라 전압 곡선 위에 화살표로 붙임
+- 면용량: 전극 면적(cm²)을 넣으면 cycler 전류 |I| 적분 ÷ 면적, 아니면 전류밀도 j × charge 후 시간
+- ROI crop, scale bar, plating 영역 overlay 선택. PNG 3배 해상도 저장
+
 ## 영상 (타임랩스)
 - 폴더만 골라도 재생 가능. 구간(charge 후 min), 사진 간격, fps, 크기(960/1920), ROI crop 선택
 - 시각·charge 후 시간·면용량·coverage 글자, scale bar, ROI 윤곽, plating 영역 overlay(분석 후)

@@ -600,6 +600,7 @@ $("cycFile").addEventListener("change", async (e) => {
   $("cycInfo").innerHTML = `<b>${f.name}</b>${sheetNote}<br>${state.cyc.data.length} rows · time: ${c.time} · V: ${c.V ?? "–"} · I: ${c.I ?? "–"}` +
     (state.cyc.absolute ? "" : "<br>경과시간 기준이라 offset으로 시작 시점을 맞춰야 해요");
   renderCycler();
+  window.dispatchEvent(new Event("tcc:cycler"));
 });
 $("offset").addEventListener("change", renderCycler);
 function renderCycler() {
@@ -644,4 +645,4 @@ document.querySelectorAll("[data-dl]").forEach((b) => b.addEventListener("click"
 }));
 
 // ------------------------------------------------------------------ shared with movie.js
-window.tccApp = { state, chargeT, jCur, fmtClock, pad, getUm: () => +$("umPerPx").value || 0 };
+window.tccApp = { state, chargeT, jCur, fmtClock, pad, getUm: () => +$("umPerPx").value || 0, getOffset: () => +$("offset").value || 0 };

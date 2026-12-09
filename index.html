@@ -91,6 +91,29 @@
     <div class="imgwrap"><canvas id="preview"></canvas></div>
   </details>
 
+  <details id="figure" class="setup">
+    <summary>면용량별 이미지 figure <span id="figStatus" class="muted">사진 폴더와 cycler 파일이 필요해요</span></summary>
+    <div class="moviegrid">
+      <label>이미지 붙일 값 <small>(쉼표로 구분)</small><input id="figTargets" type="text" value="0, 0.5, 1, 2"></label>
+      <label>값의 단위
+        <select id="figUnit"><option value="cap" selected>면용량 (mAh/cm²)</option><option value="h">charge 후 시간 (h)</option><option value="clock">시각 (HH:MM:SS)</option></select></label>
+      <label>전극 면적 (cm²) <small>cycler 전류 적분용</small><input id="figArea" type="number" min="0" step="0.001" placeholder="비우면 j × 시간"></label>
+      <label>x축
+        <select id="figX"><option value="charge" selected>charge 후 시간 (h)</option><option value="first">첫 사진부터 시간 (h)</option><option value="cap">면용량 (mAh/cm²)</option></select></label>
+      <label>사진
+        <select id="figLayer"><option value="raw" selected>원본</option><option value="onset">원본 + plating 영역 (분석 후)</option></select></label>
+    </div>
+    <div class="roibar">
+      <label class="row"><input id="figCrop" type="checkbox"> ROI 영역만 잘라서</label>
+      <label class="row"><input id="figBar" type="checkbox" checked> scale bar</label>
+      <label class="row"><input id="figWholeV" type="checkbox"> 전압 곡선 전체 구간 (rest 포함)</label>
+      <button id="figDraw" class="btn" disabled>figure 그리기</button>
+      <button id="figPng" class="btn" disabled>PNG 저장 (고해상도)</button>
+      <span id="figInfo" class="muted"></span>
+    </div>
+    <div class="imgwrap"><canvas id="figCanvas"></canvas></div>
+  </details>
+
   <details id="movie" class="setup">
     <summary>영상 (타임랩스 재생 · MP4 저장) <span id="movieStatus" class="muted">폴더를 고르면 쓸 수 있어요</span></summary>
     <div class="moviegrid">
@@ -250,5 +273,6 @@
 </div>
 <script type="module" src="js/app.js"></script>
 <script type="module" src="js/movie.js"></script>
+<script type="module" src="js/figure.js"></script>
 </body>
 </html>
