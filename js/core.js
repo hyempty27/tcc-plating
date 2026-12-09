@@ -524,34 +524,69 @@ export async function changeMap(res, idx) {
 }
 
 // ------------------------------------------------------------------ cycler
+// split one CSV line, honouring double quotes
+function splitLine(l, sep) {
+  const out = []; let cur = "", q = false;
+  for (let i = 0; i < l.length; i++) {
+    const ch = l[i];
+    if (ch === '"') { if (q && l[i + 1] === '"') { cur += '"'; i++; } else q = !q; }
+    else if (ch === sep && !q) { out.push(cur.trim()); cur = ""; }
+    else cur += ch;
+  }
+  out.push(cur.trim());
+  return out;
+}
+const T_KEYS = ["datetime", "date", "time", "시간", "시각", "날짜"];
+const V_KEYS = ["volt", "ewe", "v(", "전압", "potential"];
+const I_KEYS = ["curr", "i(", "ma", "전류"];
+// rows: array of arrays (strings/numbers/Dates). Finds the header row (cycler exports often have
+// several metadata lines first): the first row with a time-like AND a voltage/current-like cell.
+export function rowsToTable(rows) {
+  const has = (r, keys) => r.some(c => typeof c === "string" && keys.some(k => c.toLowerCase().includes(k)));
+  let hi = rows.findIndex((r, i) => i < 60 && has(r, T_KEYS) && (has(r, V_KEYS) || has(r, I_KEYS)));
+  if (hi < 0) hi = 0;
+  const header = rows[hi].map(c => String(c ?? "").trim());
+  return { header, rows: rows.slice(hi + 1).filter(r => r.some(c => c !== "" && c != null)) };
+}
 export function parseCSV(text) {
   const lines = text.split(/\r?\n/).filter(l => l.trim());
-  const sep = (lines[0].match(/\t/g) || []).length > (lines[0].match(/,/g) || []).length ? "\t" : ",";
-  const split = l => l.split(sep).map(s => s.trim().replace(/^"|"$/g, ""));
-  const header = split(lines[0]);
-  return { header, rows: lines.slice(1).map(split) };
+  const probe = lines.slice(0, 60).join("\n");
+  const sep = [",", "\t", ";"].map(c => [c, (probe.match(new RegExp(c === "\t" ? "\t" : c, "g")) || []).length]).sort((a, b) => b[1] - a[1])[0][0];
+  return rowsToTable(lines.map(l => splitLine(l, sep)));
 }
 
-export function loadCycler(text, cols = {}) {
-  const { header, rows } = parseCSV(text);
+export function loadCycler(input, cols = {}) {
+  const { header, rows } = typeof input === "string" ? parseCSV(input) : rowsToTable(input);
   const low = header.map(h => h.toLowerCase());
   const pick = (cands, given) => given ?? header[low.findIndex(h => cands.some(c => h.includes(c)))];
-  const tc = pick(["datetime", "date", "time"], cols.time);
-  const vc = pick(["volt", "ewe", "v("], cols.V);
-  const ic = pick(["curr", "i(", "ma"], cols.I);
+  // prefer an absolute date-time column over an elapsed "time" column
+  const tc = cols.time ?? header[low.findIndex(h => h.includes("datetime") || h.includes("date") || h.includes("날짜"))] ?? pick(T_KEYS);
+  const vc = pick(V_KEYS, cols.V);
+  const ic = pick(I_KEYS, cols.I);
   const ti = header.indexOf(tc), vi = header.indexOf(vc), ii = header.indexOf(ic);
-  const sample = rows[0]?.[ti] ?? "";
-  const isNum = sample !== "" && !isNaN(+sample);
+  const sample = rows.find(r => r[ti] !== "" && r[ti] != null)?.[ti] ?? "";
+  const isDate = sample instanceof Date;
+  const isNum = !isDate && sample !== "" && !isNaN(+sample);
   const parseT = s => {
+    if (s instanceof Date) return s.getTime() / 1000;
     if (isNum) return +s;
-    const m = /(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})[ T](\d{1,2}):(\d{2}):(\d{2}(?:\.\d+)?)/.exec(s);
-    if (m) return new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], 0).getTime() / 1000 + parseFloat(m[6]);
-    const h = /^(\d+):(\d{2}):(\d{2}(?:\.\d+)?)$/.exec(s); // elapsed hh:mm:ss
+    s = String(s);
+    let m = /(\d{4})[-/.]\s*(\d{1,2})[-/.]\s*(\d{1,2})\.?\s*[ T]?\s*(오전|오후|AM|PM)?\s*(\d{1,2}):(\d{2}):(\d{2}(?:\.\d+)?)\s*(AM|PM)?/i.exec(s);
+    if (m) {
+
+      let hh = +m[5];
+      const ap = (m[4] || m[8] || "").toUpperCase();
+      if ((ap === "오후" || ap === "PM") && hh < 12) hh += 12;
+      if ((ap === "오전" || ap === "AM") && hh === 12) hh = 0;
+      return new Date(+m[1], +m[2] - 1, +m[3], hh, +m[6], 0).getTime() / 1000 + parseFloat(m[7]);
+    }
+    const h = /^(\d+):(\d{2}):(\d{2}(?:\.\d+)?)$/.exec(s.trim()); // elapsed hh:mm:ss
     if (h) return +h[1] * 3600 + +h[2] * 60 + parseFloat(h[3]);
     return NaN;
   };
-  const absolute = !isNum && /\d{4}[-/.]\d{1,2}[-/.]\d{1,2}/.test(sample);
-  const data = rows.map(r => ({ t: parseT(r[ti]), V: vi >= 0 ? +r[vi] : NaN, I: ii >= 0 ? +r[ii] : NaN })).filter(d => d.t === d.t);
+  const absolute = isDate || (!isNum && /\d{4}[-/.]\s*\d{1,2}[-/.]\s*\d{1,2}/.test(String(sample)));
+  const num = v => { if (typeof v === "number") return v; const s = String(v).trim(); return parseFloat(/^-?\d+,\d+$/.test(s) ? s.replace(",", ".") : s.replace(/,/g, "")); };
+  const data = rows.map(r => ({ t: parseT(r[ti]), V: vi >= 0 ? num(r[vi]) : NaN, I: ii >= 0 ? num(r[ii]) : NaN })).filter(d => d.t === d.t);
   return { data, absolute, cols: { time: tc, V: vc, I: ic }, header };
 }
 

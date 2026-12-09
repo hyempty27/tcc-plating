@@ -6,6 +6,7 @@
 <title>TCC Li plating</title>
 <link rel="stylesheet" href="style.css">
 <script src="vendor/plotly-2.35.2.min.js"></script>
+<script src="vendor/xlsx-0.18.5.full.min.js" defer></script>
 </head>
 <body>
 <header>
@@ -67,8 +68,8 @@
 
   <section>
     <h2>3. Cycler (optional)</h2>
-    <label class="btn file">Cycler CSV 선택
-      <input id="cycFile" type="file" accept=".csv,.txt" hidden></label>
+    <label class="btn file">Cycler 파일 선택 (CSV / Excel)
+      <input id="cycFile" type="file" accept=".csv,.txt,.tsv,.xlsx,.xls,.xlsm" hidden></label>
     <div id="cycInfo" class="muted">DateTime(또는 경과시간), Voltage, Current 열</div>
     <label>시계 offset (s, cycler − 현미경 PC)
       <input id="offset" type="number" value="0" step="1"></label>

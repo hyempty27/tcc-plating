@@ -49,4 +49,4 @@ Vercel → Add New Project → 이 GitHub repo Import → Framework preset **Oth
 - `index.html`, `style.css`
 - `js/core.js` 분석 엔진, `js/worker.js` Web Worker, `js/app.js` UI
 - `js/movie.js` 영상 재생/저장
-- `vendor/plotly-2.35.2.min.js`, `vendor/mp4-muxer-5.1.5.mjs` (MIT)
+- `vendor/plotly-2.35.2.min.js`, `vendor/mp4-muxer-5.1.5.mjs` (MIT), `vendor/xlsx-0.18.5.full.min.js` (Apache-2.0, cycler Excel 읽기)

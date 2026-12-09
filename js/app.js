@@ -558,9 +558,46 @@ function markCov(i) {
 // ------------------------------------------------------------------ cycler
 $("cycFile").addEventListener("change", async (e) => {
   const f = e.target.files[0]; if (!f) return;
-  state.cyc = tc.loadCycler(await f.text());
+  let sheetNote = "";
+  try {
+    if (/\.xls[xm]?$/i.test(f.name)) {
+      if (!window.XLSX) throw new Error("엑셀 읽기 모듈을 아직 못 불러왔어요. 잠시 후 다시 선택해주세요.");
+      // read raw serials and convert date cells ourselves as wall-clock time (avoids SheetJS
+      // timezone/LMT offsets, e.g. seconds-level errors in Asia/Seoul)
+      const wb = XLSX.read(await f.arrayBuffer(), { type: "array", cellDates: false, cellNF: true });
+      for (const name of wb.SheetNames) {
+        const ws = wb.Sheets[name];
+        for (const addr in ws) {
+          const c = ws[addr];
+          if (addr[0] === "!" || !c || c.t !== "n") continue;
+          const fmt = c.z || "";
+          if (!XLSX.SSF.is_date(fmt) || c.v < 1) continue; // < 1 day: elapsed time, keep as number of days
+          const ms = Math.round((c.v - 25569) * 86400000);
+          const u = new Date(ms);
+          c.t = "d"; c.v = new Date(u.getUTCFullYear(), u.getUTCMonth(), u.getUTCDate(), u.getUTCHours(), u.getUTCMinutes(), u.getUTCSeconds(), u.getUTCMilliseconds());
+        }
+      }
+      // pick the sheet that looks like a data table (has voltage/current headers), else the largest
+      let best = null;
+      for (const name of wb.SheetNames) {
+        const rows = XLSX.utils.sheet_to_json(wb.Sheets[name], { header: 1, raw: true, defval: "" });
+        const cyc = tc.loadCycler(rows);
+        const score = cyc.data.length * (cyc.cols.V ? 2 : 1);
+        if (!best || score > best.score) best = { name, cyc, score };
+      }
+      state.cyc = best.cyc; sheetNote = ` · sheet "${best.name}"` + (wb.SheetNames.length > 1 ? ` (${wb.SheetNames.length}개 중)` : "");
+    } else {
+      const buf = await f.arrayBuffer();
+      let text = new TextDecoder("utf-8").decode(buf);
+      if (text.includes("\uFFFD")) text = new TextDecoder("euc-kr").decode(buf); // Korean Excel CSV (CP949)
+      state.cyc = tc.loadCycler(text);
+    }
+    if (!state.cyc.data.length) throw new Error("시간 열을 못 읽었어요. 열 이름: " + state.cyc.header.slice(0, 8).join(", "));
+  } catch (err) {
+    $("cycInfo").innerHTML = `<span style="color:var(--flag)"><b>${f.name}</b>: ${err.message}</span>`; console.error(err); return;
+  }
   const c = state.cyc.cols;
-  $("cycInfo").innerHTML = `<b>${f.name}</b><br>${state.cyc.data.length} rows · time: ${c.time} · V: ${c.V ?? "–"} · I: ${c.I ?? "–"}` +
+  $("cycInfo").innerHTML = `<b>${f.name}</b>${sheetNote}<br>${state.cyc.data.length} rows · time: ${c.time} · V: ${c.V ?? "–"} · I: ${c.I ?? "–"}` +
     (state.cyc.absolute ? "" : "<br>경과시간 기준이라 offset으로 시작 시점을 맞춰야 해요");
   renderCycler();
 });
