@@ -617,3 +617,24 @@ export function toCSV(rows) {
     const v = r[k]; return typeof v === "number" ? (Number.isInteger(v) ? v : +v.toPrecision(7)) : `"${String(v).replace(/"/g, '""')}"`;
   }).join(",")).join("\n");
 }
+
+// Coverage of a sub-rectangle (full-res [x0,y0,x1,y1]) from an existing result: no re-analysis.
+// Returns { frac[] per qc frame, nValid, nBox, outsideFrac } where outsideFrac = share of the box not analysed.
+export function zoomCoverage(res, box) {
+  if (!res || !box) return null;
+  const { W, H, scale, onset, valid, qc } = res;
+  // grid pixels whose centres fall inside the box
+  const ux0 = Math.ceil(Math.min(box[0], box[2]) * scale - 0.5), ux1 = Math.floor(Math.max(box[0], box[2]) * scale - 0.5) + 1;
+  const uy0 = Math.ceil(Math.min(box[1], box[3]) * scale - 0.5), uy1 = Math.floor(Math.max(box[1], box[3]) * scale - 0.5) + 1;
+  const x0 = Math.max(0, ux0), x1 = Math.min(W, ux1), y0 = Math.max(0, uy0), y1 = Math.min(H, uy1);
+  const bw = Math.max(0, ux1 - ux0), bh = Math.max(0, uy1 - uy0);
+  let nValid = 0; const vals = [];
+  for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
+    const k = y * W + x; if (!valid[k]) continue;
+    nValid++; if (onset[k] === onset[k]) vals.push(onset[k]);
+  }
+  vals.sort((a, b) => a - b);
+  let j = 0; const frac = qc.map((q) => { while (j < vals.length && vals[j] <= q.t) j++; return nValid ? j / nValid : NaN; });
+  const nBox = Math.max(1, bw * bh);
+  return { frac, nValid, nBox, outsideFrac: 1 - nValid / nBox };
+}

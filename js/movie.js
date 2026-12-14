@@ -35,15 +35,10 @@ function medianDt() {
   const d = fr.slice(1, 200).map((f, i) => f.t - fr[i].t).sort((a, b) => a - b);
   return d[d.length >> 1] || 15;
 }
-function roiBBoxFull() {
-  const roi = app().state.roi; if (!roi || roi.length < 3) return null;
-  const xs = roi.map((p) => p[0]), ys = roi.map((p) => p[1]);
-  return [Math.max(0, Math.min(...xs)), Math.max(0, Math.min(...ys)), Math.max(...xs), Math.max(...ys)];
-}
 function geometry() { // source rect (full-res) and output size (even numbers)
   const full = app().state.full || { w: 3840, h: 2160 };
   let [sx, sy, sx1, sy1] = [0, 0, full.w, full.h];
-  const bb = $("mvCrop").checked ? roiBBoxFull() : null;
+  const bb = app().cropBox($("mvCrop").value);
   if (bb) { [sx, sy, sx1, sy1] = [bb[0], bb[1], Math.min(full.w, bb[2]), Math.min(full.h, bb[3])]; }
   const sw = sx1 - sx, sh = sy1 - sy;
   const W = Math.min(+$("mvSize").value, Math.round(sw / 2) * 2);
@@ -75,13 +70,6 @@ function onsetLayer(t) { // canvas in the analysis grid, onset <= t painted
   ctx.putImageData(img, 0, 0);
   return onsetCanvas;
 }
-function coverageAt(t) {
-  const q = app().state.res?.qc; if (!q || !q.length) return null;
-  if (t < q[0].t) return null;
-  let lo = 0, hi = q.length - 1;
-  while (lo < hi) { const m = (lo + hi + 1) >> 1; if (q[m].t <= t) lo = m; else hi = m - 1; }
-  return q[lo].platedFrac * 100;
-}
 function niceBar(umAvail) {
   const c = [10, 20, 50, 100, 200, 250, 500, 1000, 2000];
   return c.filter((v) => v <= umAvail).pop() || c[0];
@@ -100,6 +88,10 @@ async function drawFrame(ctx, f, g) {
     st.roi.forEach(([x, y], i) => (i ? ctx.lineTo(mapX(x), mapY(y)) : ctx.moveTo(mapX(x), mapY(y))));
     ctx.closePath(); ctx.stroke(); ctx.restore();
   }
+  if ($("mvRoi").checked && st.zoom && $("mvCrop").value !== "zoom") {
+    const z = st.zoom; ctx.save(); ctx.strokeStyle = "#18b4d8"; ctx.lineWidth = Math.max(1.5, g.W / 640); ctx.setLineDash([8, 4]);
+    ctx.strokeRect(mapX(z[0]), mapY(z[1]), (z[2] - z[0]) * g.k, (z[3] - z[1]) * g.k); ctx.restore();
+  }
   const fs = Math.round(g.W / 48), lines = [];
   if ($("mvText").checked) {
     if (st.meta?.t0) lines.push(A.fmtClock(new Date(st.meta.t0.getTime() + f.t * 1000)));
@@ -108,7 +100,7 @@ async function drawFrame(ctx, f, g) {
     lines.push(`${c === c ? "charge 후" : "t ="} ${sgn}${Math.floor(a / 3600)}:${A.pad(Math.floor(a % 3600 / 60))}:${A.pad(Math.floor(a % 60))}`);
     if (A.jCur() && c === c) lines.push(`${(A.jCur() * Math.max(0, tc) / 3600).toFixed(2)} mAh/cm²`);
   }
-  if ($("mvCov").checked) { const cv = coverageAt(f.t); if (cv != null) lines.push(`coverage ${cv.toFixed(1)} %`); }
+  if ($("mvCov").checked) { const zk = $("mvCrop").value === "zoom" && st.zcov, cv = A.coverageAtT(f.t, zk ? "zoom" : "all"); if (cv != null) lines.push(`${zk ? "확대 영역 " : ""}coverage ${cv.toFixed(1)} %`); }
   if (lines.length) {
     ctx.save(); ctx.font = `600 ${fs}px system-ui, "Malgun Gothic", sans-serif`; ctx.textBaseline = "top";
     const w = Math.max(...lines.map((l) => ctx.measureText(l).width)) + fs;
@@ -239,5 +231,6 @@ const refresh = () => { if (!app()?.state.frames) return; stop(); mv.bmpCache.fo
 ["mvLayer", "mvText", "mvCov", "mvBar", "mvRoi"].forEach((id) => $(id).addEventListener("change", () => !mv.playing && showAt(+$("mvPos").value)));
 ["chargeStart", "jCurrent", "umPerPx"].forEach((id) => $(id).addEventListener("change", refresh));
 window.addEventListener("tcc:frames", () => { $("movie").open = false; refresh(); });
+window.addEventListener("tcc:zoom", () => { if (app().state.zoom && $("mvCrop").value === "none") $("mvCrop").value = "zoom"; if (!app().state.zoom && $("mvCrop").value === "zoom") $("mvCrop").value = "none"; if ($("movie").open) refresh(); });
 window.addEventListener("tcc:result", () => { if ($("mvLayer").value === "raw") $("mvLayer").value = "onset"; refresh(); });
 $("movie").addEventListener("toggle", () => { if ($("movie").open) refresh(); });

@@ -83,11 +83,8 @@ function niceTicks(lo, hi, n = 6) {
 }
 function cropRect() {
   const st = app().state, full = st.full || { w: 3840, h: 2160 };
-  if ($("figCrop").checked && st.roi && st.roi.length >= 3) {
-    const xs = st.roi.map((p) => p[0]), ys = st.roi.map((p) => p[1]);
-    const x0 = Math.max(0, Math.min(...xs)), y0 = Math.max(0, Math.min(...ys));
-    return { sx: x0, sy: y0, sw: Math.min(full.w, Math.max(...xs)) - x0, sh: Math.min(full.h, Math.max(...ys)) - y0 };
-  }
+  const b = app().cropBox($("figCrop").value);
+  if (b) return { sx: b[0], sy: b[1], sw: b[2] - b[0], sh: b[3] - b[1] };
   return { sx: 0, sy: 0, sw: full.w, sh: full.h };
 }
 async function thumb(f, cr, w, h) {
@@ -220,7 +217,8 @@ $("figPng").addEventListener("click", async () => {
 });
 ["figTargets", "figUnit", "figArea", "figX", "figLayer", "figCrop", "figBar", "figWholeV"].forEach((id) =>
   $(id).addEventListener("change", () => { if ($("figure").open && app()?.state.frames) draw(); }));
-for (const ev of ["tcc:frames", "tcc:cycler", "tcc:result"]) window.addEventListener(ev, () => { ready(); if ($("figure").open && app()?.state.frames) draw(); });
+window.addEventListener("tcc:zoom", () => { const z = app().state.zoom; if (z && $("figCrop").value === "none") $("figCrop").value = "zoom"; if (!z && $("figCrop").value === "zoom") $("figCrop").value = "none"; });
+for (const ev of ["tcc:frames", "tcc:cycler", "tcc:result", "tcc:zoom"]) window.addEventListener(ev, () => { ready(); if ($("figure").open && app()?.state.frames) draw(); });
 $("figure").addEventListener("toggle", () => { ready(); if ($("figure").open && app()?.state.frames) draw(); });
 try { const s = JSON.parse(localStorage.getItem("tcc_fig") || "{}"); if (s.t) $("figTargets").value = s.t; if (s.a) $("figArea").value = s.a; } catch {}
 ["figTargets", "figArea"].forEach((id) => $(id).addEventListener("change", () => {

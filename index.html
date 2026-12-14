@@ -84,9 +84,13 @@
       <button id="roiRect" class="btn">사각형으로 그리기</button>
       <button id="roiUndo" class="btn">점 하나 취소</button>
       <button id="roiClear" class="btn">ROI 지우기</button>
+      <span class="sep"></span>
+      <button id="zoomRect" class="btn zoombtn">확대 영역 그리기</button>
+      <button id="zoomClear" class="btn">확대 영역 지우기</button>
       <label class="row">미리보기 frame
         <select id="previewWhich"><option value="first">첫 장</option><option value="last" selected>마지막 장</option></select></label>
     </div>
+    <p class="muted" id="zoomStatus">확대 영역 없음 · 노란 선 = 분석 ROI(바꾸면 다시 Run), 하늘색 = 확대 영역(바꿔도 다시 Run 필요 없음)</p>
     <p class="muted" id="roiHelp">왼쪽에서 이미지 폴더를 선택하세요. 양극 경계가 잘 보이는 장(보통 마지막 장)에서 그리면 편해요.</p>
     <div class="imgwrap"><canvas id="preview"></canvas></div>
   </details>
@@ -104,7 +108,7 @@
         <select id="figLayer"><option value="raw" selected>원본</option><option value="onset">원본 + plating 영역 (분석 후)</option></select></label>
     </div>
     <div class="roibar">
-      <label class="row"><input id="figCrop" type="checkbox"> ROI 영역만 잘라서</label>
+      <label class="row">자르기 <select id="figCrop"><option value="none">자르지 않음</option><option value="roi">분석 ROI</option><option value="zoom">확대 영역</option></select></label>
       <label class="row"><input id="figBar" type="checkbox" checked> scale bar</label>
       <label class="row"><input id="figWholeV" type="checkbox"> 전압 곡선 전체 구간 (rest 포함)</label>
       <button id="figDraw" class="btn" disabled>figure 그리기</button>
@@ -133,8 +137,8 @@
       <label class="row"><input id="mvText" type="checkbox" checked> 시각 · charge 후 시간 · 면용량</label>
       <label class="row"><input id="mvCov" type="checkbox" checked> coverage % (분석 후)</label>
       <label class="row"><input id="mvBar" type="checkbox" checked> scale bar</label>
-      <label class="row"><input id="mvRoi" type="checkbox" checked> ROI 윤곽</label>
-      <label class="row"><input id="mvCrop" type="checkbox"> ROI 영역만 잘라서</label>
+      <label class="row"><input id="mvRoi" type="checkbox" checked> ROI · 확대 영역 윤곽</label>
+      <label class="row">자르기 <select id="mvCrop"><option value="none">자르지 않음</option><option value="roi">분석 ROI</option><option value="zoom">확대 영역</option></select></label>
     </div>
     <div class="roibar">
       <button id="mvPlay" class="btn" disabled>▶ 재생</button>

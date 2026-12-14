@@ -55,3 +55,10 @@ Vercel → Add New Project → 이 GitHub repo Import → Framework preset **Oth
 - `js/core.js` 분석 엔진, `js/worker.js` Web Worker, `js/app.js` UI
 - `js/movie.js` 영상 재생/저장
 - `vendor/plotly-2.35.2.min.js`, `vendor/mp4-muxer-5.1.5.mjs` (MIT), `vendor/xlsx-0.18.5.full.min.js` (Apache-2.0, cycler Excel 읽기)
+
+## 확대 영역 (분석 ROI와 별도)
+- 노란 선 = 분석 ROI (바꾸면 Run analysis 다시 필요), 하늘색 점선 = 확대 영역 (다시 Run 필요 없음).
+- 확대 영역의 coverage는 기존 onset map에서 바로 다시 계산돼 Overview, Frame viewer, coverage 그래프, per-frame CSV(`zoom_coverage_pct`)에 나와요.
+- 영상과 figure의 "자르기"에서 없음 / 분석 ROI / 확대 영역을 고를 수 있어요.
+- 확대 영역이 분석 ROI나 마스크 밖으로 나가면 그 부분은 계산에서 빠지고 경고가 떠요.
+- 작은 blob 제거(min blob size)는 전체 영역 기준으로 이미 적용된 결과를 써요.

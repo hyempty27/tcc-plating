@@ -2,8 +2,10 @@ import * as tc from "./core.js";
 
 const $ = (id) => document.getElementById(id);
 const state = { frames: null, meta: null, res: null, blobs: [], cyc: null, cycAligned: null, mapMode: "onset",
-  roi: loadRoi(), roiMode: null, roiTmp: [], full: null, pv: null };
+  roi: loadRoi(), roiMode: null, roiTmp: [], full: null, pv: null, zoom: loadZoom(), zcov: null };
 function loadRoi() { try { const r = JSON.parse(localStorage.getItem("tcc_roi")); return Array.isArray(r) && r.length >= 3 ? r : null; } catch { return null; } }
+function loadZoom() { try { const z = JSON.parse(localStorage.getItem("tcc_zoom")); return Array.isArray(z) && z.length === 4 ? z : null; } catch { return null; } }
+function saveZoom() { try { state.zoom ? localStorage.setItem("tcc_zoom", JSON.stringify(state.zoom)) : localStorage.removeItem("tcc_zoom"); } catch {} }
 function saveRoi() { try { state.roi ? localStorage.setItem("tcc_roi", JSON.stringify(state.roi)) : localStorage.removeItem("tcc_roi"); } catch {} }
 
 // ------------------------------------------------------------------ theme helpers
@@ -144,20 +146,23 @@ async function drawPreview() {
   const s = bmp.width / state.full.w;
   ctx.strokeStyle = "#ff3030"; ctx.lineWidth = 2;
   for (const [x0, y0, x1, y1] of parseMasks($("masks").value)) ctx.strokeRect(x0 * s, y0 * s, (x1 - x0) * s, (y1 - y0) * s);
-  const poly = state.roiMode ? state.roiTmp : state.roi;
+  const drawingRoi = state.roiMode === "poly" || state.roiMode === "rect";
+  const poly = drawingRoi ? state.roiTmp : state.roi;
   if (poly && poly.length) {
-    if (!state.roiMode && poly.length >= 3) { // dim outside ROI
+    if (!drawingRoi && poly.length >= 3) { // dim outside ROI
       ctx.save(); ctx.fillStyle = "rgba(0,0,0,0.45)"; ctx.beginPath(); ctx.rect(0, 0, c.width, c.height);
       poly.forEach(([x, y], i) => (i ? ctx.lineTo(x * s, y * s) : ctx.moveTo(x * s, y * s))); ctx.closePath();
       ctx.fill("evenodd"); ctx.restore();
     }
     ctx.strokeStyle = "#ffd400"; ctx.lineWidth = 2; ctx.beginPath();
     poly.forEach(([x, y], i) => (i ? ctx.lineTo(x * s, y * s) : ctx.moveTo(x * s, y * s)));
-    if (!state.roiMode) ctx.closePath();
+    if (!drawingRoi) ctx.closePath();
     ctx.stroke();
     ctx.fillStyle = "#ffd400";
-    if (state.roiMode) poly.forEach(([x, y]) => { ctx.beginPath(); ctx.arc(x * s, y * s, 4, 0, 7); ctx.fill(); });
+    if (drawingRoi) poly.forEach(([x, y]) => { ctx.beginPath(); ctx.arc(x * s, y * s, 4, 0, 7); ctx.fill(); });
   }
+  const zb = state.roiMode === "zoom" ? (state.roiTmp.length === 4 ? [...state.roiTmp[0], ...state.roiTmp[2]] : null) : state.zoom;
+  if (zb) strokeZoomBox(ctx, zb, s, 2.5);
   updateRoiStatus();
 }
 
@@ -166,12 +171,15 @@ function updateRoiStatus() {
   const um = +$("umPerPx").value || 0;
   if (state.roiMode === "poly") $("roiStatus").textContent = `그리는 중: 점 ${state.roiTmp.length}개 (첫 점 근처 클릭 또는 더블클릭으로 닫기, Esc 취소)`;
   else if (state.roiMode === "rect") $("roiStatus").textContent = "그리는 중: 드래그해서 사각형 지정 (Esc 취소)";
+  else if (state.roiMode === "zoom") $("roiStatus").textContent = "확대 영역 그리는 중: 드래그해서 사각형 지정 (Esc 취소)";
   else if (state.roi) {
     const A = polyArea(state.roi);
     $("roiStatus").textContent = `ROI 설정됨 (점 ${state.roi.length}개 · ${um ? (A * um * um / 1e6).toFixed(2) + " mm²" : Math.round(A) + " px²"}) · 이 영역만 분석`;
   } else $("roiStatus").textContent = "ROI 없음: 시야 전체 분석";
   $("roiDraw").classList.toggle("on", state.roiMode === "poly");
   $("roiRect").classList.toggle("on", state.roiMode === "rect");
+  $("zoomRect").classList.toggle("on", state.roiMode === "zoom");
+  updateZoomStatus();
   $("preview").classList.toggle("drawing", !!state.roiMode);
 }
 function toFull(ev) {
@@ -183,11 +191,22 @@ function startRoi(mode) {
   $("setup").open = true; state.roiMode = mode; state.roiTmp = [];
   $("roiHelp").textContent = mode === "poly"
     ? "양극 경계를 따라 꼭짓점을 클릭하세요. 둥근 모서리는 점을 몇 개 더 찍으면 돼요. 첫 점 근처를 클릭하거나 더블클릭하면 닫혀요."
+    : mode === "zoom" ? "확대해서 볼 부분을 드래그하세요. 분석 결과는 그대로 두고 이 영역의 coverage만 다시 계산해요."
     : "양극 영역을 드래그해서 감싸세요.";
   drawPreview();
 }
 function finishRoi(poly) {
+  const mode = state.roiMode;
   state.roiMode = null; state.roiTmp = [];
+  if (mode === "zoom") {
+    if (poly && poly.length === 4) {
+      const xs = poly.map((p) => p[0]), ys = poly.map((p) => p[1]);
+      const z = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)].map(Math.round);
+      if (z[2] - z[0] >= 8 && z[3] - z[1] >= 8) { state.zoom = z; saveZoom(); }
+    }
+    $("roiHelp").textContent = "확대 영역(하늘색)은 보기·영상·figure 자르기와 coverage 계산에만 쓰여요. Run analysis를 다시 할 필요 없어요.";
+    drawPreview(); updateZoom(); return;
+  }
   if (poly && poly.length >= 3) { state.roi = poly.map(([x, y]) => [Math.round(x), Math.round(y)]); saveRoi(); }
   $("roiHelp").textContent = "ROI 밖은 어둡게 표시돼요. 바꾸려면 다시 그리세요. Run analysis를 다시 누르면 이 영역만 분석해요.";
   drawPreview();
@@ -195,18 +214,20 @@ function finishRoi(poly) {
 $("roiDraw").addEventListener("click", () => startRoi("poly"));
 $("roiRect").addEventListener("click", () => startRoi("rect"));
 $("roiUndo").addEventListener("click", () => { if (state.roiMode === "poly") { state.roiTmp.pop(); drawPreview(); } });
+$("zoomRect").addEventListener("click", () => startRoi("zoom"));
+$("zoomClear").addEventListener("click", () => { state.zoom = null; if (state.roiMode === "zoom") state.roiMode = null; saveZoom(); drawPreview(); updateZoom(); });
 $("roiClear").addEventListener("click", () => { state.roi = null; state.roiMode = null; saveRoi(); drawPreview(); });
 document.addEventListener("keydown", (e) => { if (e.key === "Escape" && state.roiMode) { state.roiMode = null; drawPreview(); } });
 let rectStart = null;
-$("preview").addEventListener("mousedown", (e) => { if (state.roiMode === "rect") rectStart = toFull(e); });
+$("preview").addEventListener("mousedown", (e) => { if (state.roiMode === "rect" || state.roiMode === "zoom") rectStart = toFull(e); });
 $("preview").addEventListener("mousemove", (e) => {
-  if (state.roiMode === "rect" && rectStart) {
+  if ((state.roiMode === "rect" || state.roiMode === "zoom") && rectStart) {
     const [x, y] = toFull(e), [x0, y0] = rectStart;
     state.roiTmp = [[x0, y0], [x, y0], [x, y], [x0, y]]; drawPreview();
   }
 });
 $("preview").addEventListener("mouseup", () => {
-  if (state.roiMode === "rect" && rectStart) { rectStart = null; finishRoi(state.roiTmp); }
+  if ((state.roiMode === "rect" || state.roiMode === "zoom") && rectStart) { rectStart = null; finishRoi(state.roiTmp); }
 });
 $("preview").addEventListener("click", (e) => {
   if (state.roiMode !== "poly") return;
@@ -217,7 +238,33 @@ $("preview").addEventListener("click", (e) => {
 });
 $("preview").addEventListener("dblclick", () => { if (state.roiMode === "poly") finishRoi(state.roiTmp); });
 
+function strokeZoomBox(ctx, z, s, lw = 1.5) {
+  ctx.save(); ctx.strokeStyle = "#18b4d8"; ctx.lineWidth = lw; ctx.setLineDash([8, 4]);
+  ctx.strokeRect(Math.min(z[0], z[2]) * s, Math.min(z[1], z[3]) * s, Math.abs(z[2] - z[0]) * s, Math.abs(z[3] - z[1]) * s); ctx.restore();
+}
+function updateZoomStatus() {
+  const z = state.zoom, um = +$("umPerPx").value || 0, el = $("zoomStatus");
+  if (!z) { el.textContent = "확대 영역 없음 · 노란 선 = 분석 ROI(바꾸면 다시 Run), 하늘색 점선 = 확대 영역(바꿔도 다시 Run 필요 없음)"; el.style.color = ""; return; }
+  const w = z[2] - z[0], h = z[3] - z[1];
+  let t = `확대 영역 ${w}×${h} px` + (um ? ` (${(w * um / 1000).toFixed(2)}×${(h * um / 1000).toFixed(2)} mm)` : "");
+  const zc = state.zcov; let warn = false;
+  if (zc) {
+    const f = zc.frac[zc.frac.length - 1];
+    t += ` · 최종 coverage ${f === f ? (f * 100).toFixed(2) + " %" : "–"}`;
+    if (zc.outsideFrac > 0.02) { warn = true; t += ` · 주의: 영역의 ${(zc.outsideFrac * 100).toFixed(0)}%가 분석 ROI/마스크 밖이라 coverage 계산에서 빠져요`; }
+  } else if (state.res) t += " · coverage 계산 불가";
+  else t += " · 분석 후 coverage가 계산돼요";
+  el.textContent = t; el.style.color = warn ? "var(--flag)" : "";
+}
+function updateZoom() {
+  state.zcov = state.res && state.zoom ? tc.zoomCoverage(state.res, state.zoom) : null;
+  if (state.zcov && !state.zcov.nValid) state.zcov = null;
+  updateZoomStatus();
+  if (state.res) { renderMetrics(); renderFrame(); renderCov(); drawMap(); }
+  window.dispatchEvent(new Event("tcc:zoom"));
+}
 function strokeRoi(ctx, scale) {
+  if (state.zoom) strokeZoomBox(ctx, state.zoom, scale);
   const poly = state.res?.params.roi; if (!poly) return;
   ctx.save(); ctx.strokeStyle = "#ffd400"; ctx.lineWidth = 1.5; ctx.beginPath();
   poly.forEach(([x, y], i) => (i ? ctx.lineTo(x * scale, y * scale) : ctx.moveTo(x * scale, y * scale)));
@@ -287,15 +334,10 @@ async function renderAll() {
   const ft = flaggedTimes(), tol = r.params.persist * 15 * r.params.frameStep;
   state.blobs.forEach((b) => { b.onset_near_QC_flag = ft.some((t) => Math.abs(t - b.onset_first_s) <= tol); });
 
-  const [lo] = onsetRange(), last = r.qc[r.qc.length - 1];
-  const nDark = state.blobs.filter((b) => b.contrast === "darker").length;
-  $("metrics").innerHTML = [
-    ["Plated area (final)", (last.platedFrac * 100).toFixed(2) + " %"],
-    ["Blobs (nuclei)", `${state.blobs.length}`],
-    ["darker / brighter", `${nDark} / ${state.blobs.length - nDark}`],
-    ["First onset", state.blobs.length ? fmtH(lo) : "–"],
-    ["QC-flagged frames", r.qc.filter((q) => q.flagAny).length],
-  ].map(([k, v]) => `<div class="metric"><span>${k}</span><b>${v}</b></div>`).join("");
+  state.zcov = state.zoom ? tc.zoomCoverage(r, state.zoom) : null;
+  if (state.zcov && !state.zcov.nValid) state.zcov = null;
+  updateZoomStatus();
+  renderMetrics();
 
   await drawOverview();
   drawMap();
@@ -304,6 +346,19 @@ async function renderAll() {
   renderCov();
 }
 
+function renderMetrics() {
+  const r = state.res; if (!r) return;
+  const [lo] = onsetRange(), last = r.qc[r.qc.length - 1], zc = state.zcov;
+  const nDark = state.blobs.filter((b) => b.contrast === "darker").length;
+  $("metrics").innerHTML = [
+    ["Plated area (final)", (last.platedFrac * 100).toFixed(2) + " %"],
+    ...(zc ? [["확대 영역 coverage (final)", (zc.frac[zc.frac.length - 1] * 100).toFixed(2) + " %"]] : []),
+    ["Blobs (nuclei)", `${state.blobs.length}`],
+    ["darker / brighter", `${nDark} / ${state.blobs.length - nDark}`],
+    ["First onset", state.blobs.length ? fmtH(lo) : "–"],
+    ["QC-flagged frames", r.qc.filter((q) => q.flagAny).length],
+  ].map(([k, v]) => `<div class="metric"><span>${k}</span><b>${v}</b></div>`).join("");
+}
 function paintOnset(ctx, W, H, alpha, mode) {
   const r = state.res, [lo, hi] = onsetRange();
   const img = ctx.getImageData(0, 0, W, H), d = img.data;
@@ -508,6 +563,7 @@ async function renderFrame() {
     ["coverage (누적)", `${(q.platedFrac * 100).toFixed(2)} %`],
     ["이 frame 변화 영역", q.hitFrac === q.hitFrac ? `${(q.hitFrac * 100).toFixed(2)} %` : "reference"],
     ["Δcoverage (직전 대비)", `${((q.platedFrac - prev) * 100).toFixed(3)} %p`],
+    ...(state.zcov ? [["확대 영역 coverage", `${(state.zcov.frac[i] * 100).toFixed(2)} %`]] : []),
   ].map(([k, v]) => `<div class="metric"><span>${k}</span><b>${v}</b></div>`).join("") + (q.flagAny ? `<div class="metric" style="border-color:var(--flag)"><span>QC flag</span><b style="color:var(--flag)">${["flagFocus", "flagIllum", "flagDriftJump", "flagGlobalChange"].filter((k) => q[k]).map((k) => k.slice(4)).join(", ")}</b></div>` : "");
   markCov(i);
   const bmp = await createImageBitmap(fr.file, { resizeWidth: r.W, resizeHeight: r.H });
@@ -539,6 +595,7 @@ function renderCov() {
   Plotly.react("covPlot", [
     { x, y: r.qc.map((q) => q.platedFrac * 100), name: "coverage 누적 (%)", line: { width: 2 } },
     { x, y: r.qc.map((q) => q.hitFrac * 100), name: "이 frame 변화 영역 (%)", line: { dash: "dot", width: 1 } },
+    ...(state.zcov ? [{ x, y: state.zcov.frac.map((f) => f * 100), name: "확대 영역 coverage (%)", line: { width: 2, color: "#18b4d8" } }] : []),
     { x, y: r.qc.map((q, i) => i ? (q.platedFrac - r.qc[i - 1].platedFrac) * 100 : 0), name: "Δcoverage / frame (%p)", yaxis: "y2", type: "bar", marker: { color: "rgba(120,120,120,.45)" } },
   ], baseLayout({ title: { text: "frame별 coverage", font: { size: 13 } }, xaxis: { title: xt, gridcolor: css("--line") },
     yaxis: { title: "coverage (%)", gridcolor: css("--line") }, yaxis2: { title: "Δ / frame (%p)", overlaying: "y", side: "right", showgrid: false },
@@ -631,7 +688,8 @@ document.querySelectorAll("[data-dl]").forEach((b) => b.addEventListener("click"
   const k = b.dataset.dl;
   if (k === "perframe") download("tcc_per_frame.csv", tc.toCSV(r.qc.map((q, i) => { const d = frameDerived(i);
     return { ...q, clock: d.clock ? fmtClock(d.clock) : "", t_charge_s: d.tc, areal_cap_mAh_cm2: d.cap, coverage_pct: q.platedFrac * 100,
-      dcoverage_pctp: i ? (q.platedFrac - r.qc[i - 1].platedFrac) * 100 : 0 }; })));
+      dcoverage_pctp: i ? (q.platedFrac - r.qc[i - 1].platedFrac) * 100 : 0,
+      ...(state.zcov ? { zoom_coverage_pct: state.zcov.frac[i] * 100, zoom_box_fullres: state.zoom.join(" ") } : {}) }; })));
   if (k === "blobs") download("tcc_blobs.csv", tc.toCSV(state.onsetCyc ? state.blobs.map((x, i) => ({ ...x, ...state.onsetCyc[i] })) : state.blobs));
   if (k === "regions") download("tcc_regions.csv", tc.toCSV(r.qc.map((q, i) => Object.fromEntries([["t_s", q.t], ...state.regions.map((c) => [c.name, c.y[i]])]))));
   if (k === "edge") download("tcc_edge_distance.csv", tc.toCSV(state.edge || []));
@@ -645,4 +703,23 @@ document.querySelectorAll("[data-dl]").forEach((b) => b.addEventListener("click"
 }));
 
 // ------------------------------------------------------------------ shared with movie.js
-window.tccApp = { state, chargeT, jCur, fmtClock, pad, getUm: () => +$("umPerPx").value || 0, getOffset: () => +$("offset").value || 0 };
+function cropBox(kind) { // full-res [x0,y0,x1,y1] or null
+  const full = state.full || { w: 3840, h: 2160 };
+  let b = null;
+  if (kind === "zoom" && state.zoom) b = state.zoom;
+  else if (kind === "roi" && state.roi && state.roi.length >= 3) {
+    const xs = state.roi.map((p) => p[0]), ys = state.roi.map((p) => p[1]);
+    b = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
+  }
+  if (!b) return null;
+  const x0 = Math.max(0, Math.round(b[0])), y0 = Math.max(0, Math.round(b[1]));
+  const x1 = Math.min(full.w, Math.round(b[2])), y1 = Math.min(full.h, Math.round(b[3]));
+  return x1 - x0 >= 8 && y1 - y0 >= 8 ? [x0, y0, x1, y1] : null;
+}
+function coverageAtT(t, kind) { // % at time t; kind "zoom" uses the zoom box when available
+  const q = state.res?.qc; if (!q || !q.length || t < q[0].t) return null;
+  let lo = 0, hi = q.length - 1;
+  while (lo < hi) { const m = (lo + hi + 1) >> 1; if (q[m].t <= t) lo = m; else hi = m - 1; }
+  return kind === "zoom" && state.zcov ? state.zcov.frac[lo] * 100 : q[lo].platedFrac * 100;
+}
+window.tccApp = { state, cropBox, coverageAtT, chargeT, jCur, fmtClock, pad, getUm: () => +$("umPerPx").value || 0, getOffset: () => +$("offset").value || 0 };
